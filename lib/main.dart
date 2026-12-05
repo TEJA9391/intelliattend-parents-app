@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -229,6 +230,7 @@ class IntelliAttendMaterialApp extends StatelessWidget {
           title: 'IntelliAttend Parent',
           navigatorKey: IntelliAttendApp.navigatorKey,
           debugShowCheckedModeBanner: false,
+          scrollBehavior: const _ButterScrollBehavior(),
           themeMode: currentMode,
           theme: AppTheme.getTheme(Brightness.light),
           darkTheme: AppTheme.getTheme(Brightness.dark),
@@ -255,6 +257,25 @@ class IntelliAttendMaterialApp extends StatelessWidget {
       },
     );
   }
+}
+
+class _ButterScrollBehavior extends MaterialScrollBehavior {
+  const _ButterScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) {
+    final platform = getPlatform(context);
+    if (platform == TargetPlatform.iOS || platform == TargetPlatform.macOS) {
+      return const BouncingScrollPhysics(
+        decelerationRate: ScrollDecelerationRate.fast,
+      );
+    }
+    return const BouncingScrollPhysics();
+  }
+
+  @override
+  MultitouchDragStrategy getMultitouchDragStrategy(BuildContext context) =>
+      MultitouchDragStrategy.averageBoundaryPointers;
 }
 
 class SecurityOverlay extends StatelessWidget {

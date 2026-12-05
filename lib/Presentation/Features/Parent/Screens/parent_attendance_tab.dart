@@ -59,6 +59,7 @@ class ParentAttendanceTab extends StatelessWidget {
         ),
       ),
       body: ListView(
+        cacheExtent: 600,
         padding: const EdgeInsets.only(bottom: 110),
         physics: const BouncingScrollPhysics(),
         children: [

@@ -30,40 +30,45 @@ class ParentDashboardTab extends StatefulWidget {
 
 class _ParentDashboardTabState extends State<ParentDashboardTab> {
   static const double _kRefreshThreshold = 80.0;
-  double _dragProgress = 0.0;
-  bool _isRefreshing = false;
+  final ValueNotifier<double> _dragProgress = ValueNotifier<double>(0.0);
+  final ValueNotifier<bool> _isRefreshing = ValueNotifier<bool>(false);
+
+  @override
+  void dispose() {
+    _dragProgress.dispose();
+    _isRefreshing.dispose();
+    super.dispose();
+  }
 
   bool _handleScrollNotification(ScrollNotification notification) {
-    if (_isRefreshing || notification.depth != 0) return false;
+    if (_isRefreshing.value || notification.depth != 0) return false;
 
     if (notification is ScrollUpdateNotification) {
       final pixels = notification.metrics.pixels;
       if (pixels < 0) {
         final p = (pixels.abs() / _kRefreshThreshold).clamp(0.0, 1.0);
-        if ((p - _dragProgress).abs() > 0.005) {
-          setState(() => _dragProgress = p);
+        if ((p - _dragProgress.value).abs() > 0.005) {
+          _dragProgress.value = p;
         }
-      } else if (_dragProgress > 0) {
-        setState(() => _dragProgress = 0.0);
+      } else if (_dragProgress.value > 0) {
+        _dragProgress.value = 0.0;
       }
     } else if (notification is ScrollEndNotification) {
-      if (_dragProgress >= 1.0) {
+      if (_dragProgress.value >= 1.0) {
         _triggerRefresh();
-      } else if (_dragProgress > 0) {
-        setState(() => _dragProgress = 0.0);
+      } else if (_dragProgress.value > 0) {
+        _dragProgress.value = 0.0;
       }
     }
     return false;
   }
 
   Future<void> _triggerRefresh() async {
-    setState(() {
-      _isRefreshing = true;
-      _dragProgress = 0.0;
-    });
+    _isRefreshing.value = true;
+    _dragProgress.value = 0.0;
     await context.read<ParentController>().refreshData();
     await Future.delayed(const Duration(milliseconds: 700));
-    if (mounted) setState(() => _isRefreshing = false);
+    if (mounted) _isRefreshing.value = false;
   }
 
   String _getTimeGreeting() {
@@ -81,8 +86,7 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
     final subjects = controller.subjects;
 
     const paleGreenBar = Color(0xFFA3E635); // Pale green / Lime
-    final bool showBar = _dragProgress > 0 || _isRefreshing;
-    final topPadding = MediaQuery.of(context).padding.top;
+    final topPadding = MediaQuery.paddingOf(context).top;
     final headerHeight = topPadding + 68.0;
 
     return Stack(
@@ -91,6 +95,7 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
         NotificationListener<ScrollNotification>(
           onNotification: _handleScrollNotification,
           child: ListView(
+            cacheExtent: 600,
             padding: EdgeInsets.only(top: headerHeight + 8, bottom: 100),
             physics: const AlwaysScrollableScrollPhysics(
               parent: BouncingScrollPhysics(),
@@ -100,28 +105,30 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
               const ChildSwitcherBar(),
 
               // 2. Enrolled Student Card (Normal Time) OR Zomato-style Live Map (When on Bus via RFID Tap)
-              AnimatedCrossFade(
-                duration: const Duration(milliseconds: 400),
-                firstCurve: Curves.easeOutCubic,
-                secondCurve: Curves.easeInCubic,
-                crossFadeState: (controller.isChildOnBus && controller.activeChildTransit != null)
-                    ? CrossFadeState.showSecond
-                    : CrossFadeState.showFirst,
-                firstChild: StudentAcademicCard(
-                  key: ValueKey('academic_card_${child.id}_${child.avatarUrl}'),
-                  child: child,
-                  transit: controller.activeChildTransit,
-                  onRfidBusTap: () => controller.tapRfidBoardBus(child.id),
+              RepaintBoundary(
+                child: AnimatedCrossFade(
+                  duration: const Duration(milliseconds: 320),
+                  firstCurve: Curves.easeOutCubic,
+                  secondCurve: Curves.easeInCubic,
+                  crossFadeState: (controller.isChildOnBus && controller.activeChildTransit != null)
+                      ? CrossFadeState.showSecond
+                      : CrossFadeState.showFirst,
+                  firstChild: StudentAcademicCard(
+                    key: ValueKey('academic_card_${child.id}_${child.avatarUrl}'),
+                    child: child,
+                    transit: controller.activeChildTransit,
+                    onRfidBusTap: () => controller.tapRfidBoardBus(child.id),
+                  ),
+                  secondChild: controller.activeChildTransit != null
+                      ? ZomatoBusTrackingCard(
+                          child: child,
+                          transit: controller.activeChildTransit!,
+                          onDeboardTap: () {
+                            controller.tapRfidDeboardBus(child.id);
+                          },
+                        )
+                      : const SizedBox.shrink(),
                 ),
-                secondChild: controller.activeChildTransit != null
-                    ? ZomatoBusTrackingCard(
-                        child: child,
-                        transit: controller.activeChildTransit!,
-                        onDeboardTap: () {
-                          controller.tapRfidDeboardBus(child.id);
-                        },
-                      )
-                    : const SizedBox.shrink(),
               ),
 
               // 3. Quick Action Buttons (Academic Essentials)
@@ -169,10 +176,12 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
               ),
 
               // 4. Cumulative Attendance Gauge
-              AttendanceGaugeCard(
-                child: child,
-                subjects: subjects,
-                onDetailsTap: () => widget.onTabChange(1),
+              RepaintBoundary(
+                child: AttendanceGaugeCard(
+                  child: child,
+                  subjects: subjects,
+                  onDetailsTap: () => widget.onTabChange(1),
+                ),
               ),
 
               const SizedBox(height: 16),
@@ -185,7 +194,8 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
           top: 0,
           left: 0,
           right: 0,
-          child: Container(
+          child: RepaintBoundary(
+            child: Container(
             height: headerHeight,
             padding: EdgeInsets.only(
               top: topPadding + 6,
@@ -366,25 +376,37 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
               ],
             ),
           ),
+          ),
         ),
 
-        // Pale green refresh progress sweep right under the header
+        // Pale green refresh progress sweep right under the header (isolated rebuilds)
         Positioned(
           top: headerHeight - 1,
           left: 0,
           right: 0,
-          child: AnimatedOpacity(
-            opacity: showBar ? 1.0 : 0.0,
-            duration: const Duration(milliseconds: 150),
-            child: SizedBox(
-              height: showBar ? 3.0 : 0.0,
-              child: LinearProgressIndicator(
-                value: _isRefreshing ? null : _dragProgress,
-                backgroundColor: paleGreenBar.withValues(alpha: 0.2),
-                valueColor: const AlwaysStoppedAnimation<Color>(paleGreenBar),
-                minHeight: 3,
-              ),
-            ),
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _isRefreshing,
+            builder: (context, refreshing, _) {
+              return ValueListenableBuilder<double>(
+                valueListenable: _dragProgress,
+                builder: (context, progress, _) {
+                  final showBar = progress > 0 || refreshing;
+                  return AnimatedOpacity(
+                    opacity: showBar ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 150),
+                    child: SizedBox(
+                      height: showBar ? 3.0 : 0.0,
+                      child: LinearProgressIndicator(
+                        value: refreshing ? null : progress,
+                        backgroundColor: paleGreenBar.withValues(alpha: 0.2),
+                        valueColor: const AlwaysStoppedAnimation<Color>(paleGreenBar),
+                        minHeight: 3,
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
           ),
         ),
       ],

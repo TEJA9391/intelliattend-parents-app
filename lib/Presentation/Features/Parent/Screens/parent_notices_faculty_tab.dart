@@ -175,6 +175,7 @@ class _ParentNoticesFacultyTabState extends State<ParentNoticesFacultyTab> {
             child: filteredNotices.isEmpty
                 ? _buildEmptyState(context)
                 : ListView.builder(
+                    cacheExtent: 600,
                     padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
                     physics: const BouncingScrollPhysics(),
                     itemCount: filteredNotices.length,

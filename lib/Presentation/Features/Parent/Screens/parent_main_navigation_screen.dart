@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -25,10 +24,13 @@ class ParentMainNavigationScreen extends StatefulWidget {
 class _ParentMainNavigationScreenState
     extends State<ParentMainNavigationScreen> {
   int _currentIndex = 0;
+  final Set<int> _mountedTabs = {0};
   DateTime? _lastBackPressTime;
 
   void _onTabChange(int index, [int subTab = 0]) {
+    if (_currentIndex == index && _mountedTabs.contains(index)) return;
     setState(() {
+      _mountedTabs.add(index);
       _currentIndex = index;
     });
   }
@@ -108,9 +110,6 @@ class _ParentMainNavigationScreenState
       systemNavigationBarContrastEnforced: false,
     );
 
-    // Apply imperatively on each build
-    SystemChrome.setSystemUIOverlayStyle(overlayStyle);
-
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
@@ -131,17 +130,29 @@ class _ParentMainNavigationScreenState
           child: Scaffold(
             backgroundColor: AppTheme.bg(context),
             extendBody: true,
-            body: IndexedStack(
-              index: _currentIndex,
-              children: [
-                ParentDashboardTab(onTabChange: _onTabChange),
-                const ParentAttendanceTab(),
-                const ParentChatTab(),
-                const ParentNoticesFacultyTab(),
-                const ParentProfileTab(),
-              ],
+            body: RepaintBoundary(
+              child: IndexedStack(
+                index: _currentIndex,
+                children: [
+                  ParentDashboardTab(onTabChange: _onTabChange),
+                  _mountedTabs.contains(1)
+                      ? const ParentAttendanceTab()
+                      : const SizedBox.shrink(),
+                  _mountedTabs.contains(2)
+                      ? const ParentChatTab()
+                      : const SizedBox.shrink(),
+                  _mountedTabs.contains(3)
+                      ? const ParentNoticesFacultyTab()
+                      : const SizedBox.shrink(),
+                  _mountedTabs.contains(4)
+                      ? const ParentProfileTab()
+                      : const SizedBox.shrink(),
+                ],
+              ),
             ),
-            bottomNavigationBar: _buildFloatingPillNav(context, isDark),
+            bottomNavigationBar: RepaintBoundary(
+              child: _buildFloatingPillNav(context, isDark),
+            ),
           ),
         ),
       ),
@@ -164,12 +175,12 @@ class _ParentMainNavigationScreenState
     final inactiveColor =
         isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
     final pillColor = isDark
-        ? const Color(0xFF141418).withValues(alpha: 0.90)
-        : Colors.white.withValues(alpha: 0.94);
+        ? const Color(0xFF16161B).withValues(alpha: 0.96)
+        : Colors.white.withValues(alpha: 0.97);
     final borderColor = isDark
         ? Colors.white.withValues(alpha: 0.10)
-        : const Color(0xFFE2E8F0).withValues(alpha: 0.95);
-    final bottomInset = MediaQuery.of(context).padding.bottom;
+        : const Color(0xFFE2E8F0);
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -179,79 +190,74 @@ class _ParentMainNavigationScreenState
         bottomInset > 0 ? bottomInset + 6 : 14,
       ),
       child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
         decoration: BoxDecoration(
+          color: pillColor,
           borderRadius: BorderRadius.circular(32),
+          border: Border.all(color: borderColor, width: 1.1),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.10),
-              blurRadius: 24,
-              offset: const Offset(0, 8),
+              color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.09),
+              blurRadius: 20,
+              offset: const Offset(0, 6),
             ),
           ],
         ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(32),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-              decoration: BoxDecoration(
-                color: pillColor,
-                borderRadius: BorderRadius.circular(32),
-                border: Border.all(color: borderColor, width: 1.1),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: List.generate(navItems.length, (index) {
-                  final isSelected = _currentIndex == index;
-                  final item = navItems[index];
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: List.generate(navItems.length, (index) {
+            final isSelected = _currentIndex == index;
+            final item = navItems[index];
 
-                  return GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      _onTabChange(index, 0);
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isSelected ? 13 : 11,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isSelected ? activeBg : Colors.transparent,
-                        borderRadius: BorderRadius.circular(26),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            item.icon,
-                            size: 21,
-                            color: isSelected ? activeColor : inactiveColor,
-                          ),
-                          if (isSelected) ...[
-                            const SizedBox(width: 6),
-                            Text(
-                              item.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w700,
-                                color: activeColor,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                _onTabChange(index, 0);
+              },
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                padding: EdgeInsets.symmetric(
+                  horizontal: isSelected ? 13 : 11,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: isSelected ? activeBg : Colors.transparent,
+                  borderRadius: BorderRadius.circular(26),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      item.icon,
+                      size: 21,
+                      color: isSelected ? activeColor : inactiveColor,
                     ),
-                  );
-                }),
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      child: isSelected
+                          ? Padding(
+                              padding: const EdgeInsets.only(left: 6),
+                              child: Text(
+                                item.label,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: activeColor,
+                                ),
+                              ),
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ),
+            );
+          }),
         ),
       ),
     );

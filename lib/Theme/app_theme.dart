@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -50,10 +51,18 @@ class AppTheme {
     );
   }
 
-  // Pre-calculate font family for speed
+  // Pre-calculate font family and cache ThemeData instances for zero-jank rebuilds
   static final String? _interFontFamily = GoogleFonts.inter().fontFamily;
+  static ThemeData? _cachedLightTheme;
+  static ThemeData? _cachedDarkTheme;
 
   static ThemeData getTheme(Brightness brightness) {
+    if (brightness == Brightness.dark && _cachedDarkTheme != null) {
+      return _cachedDarkTheme!;
+    }
+    if (brightness == Brightness.light && _cachedLightTheme != null) {
+      return _cachedLightTheme!;
+    }
     final bool isDark = brightness == Brightness.dark;
     
     final colorScheme = ColorScheme.fromSeed(
@@ -71,11 +80,19 @@ class AppTheme {
       surfaceVariant: isDark ? darkSurfaceVariant : lightSurfaceVariant,
     );
 
-    return ThemeData(
+    final theme = ThemeData(
       useMaterial3: true,
       brightness: brightness,
       colorScheme: colorScheme,
       fontFamily: _interFontFamily,
+      splashFactory: InkSparkle.splashFactory,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       scaffoldBackgroundColor: isDark ? darkBackground : lightBackground,
       canvasColor: Colors.transparent,
       bottomSheetTheme: BottomSheetThemeData(
@@ -161,6 +178,12 @@ class AppTheme {
         backgroundColor: isDark ? darkBackground : lightBackground,
       ),
     );
+    if (isDark) {
+      _cachedDarkTheme = theme;
+    } else {
+      _cachedLightTheme = theme;
+    }
+    return theme;
   }
 
   static ThemeData getAuthTheme(BuildContext context) {

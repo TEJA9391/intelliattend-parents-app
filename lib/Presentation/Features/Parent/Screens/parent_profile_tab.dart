@@ -94,6 +94,7 @@ class ParentProfileTab extends StatelessWidget {
         ],
       ),
       body: ListView(
+        cacheExtent: 600,
         padding: const EdgeInsets.only(bottom: 100),
         physics: const BouncingScrollPhysics(),
         children: [

@@ -1084,6 +1084,7 @@ class _ParentChatTabState extends State<ParentChatTab> {
                     ),
                   )
                 : ListView.separated(
+                    cacheExtent: 600,
                     physics: const BouncingScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(0, 6, 0, 100),
                     itemCount: filtered.length,

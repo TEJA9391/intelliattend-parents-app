@@ -1,30 +1,102 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../../Core/Models/websocket_event.dart';
 import '../../../../Core/Network/api_client.dart';
+import '../../../../Core/Services/key_enrollment_service.dart';
+import '../../../../Data/Repositories/auth_repository.dart';
+import '../../../../Services/faculty_service.dart';
 import '../../../../Services/notification_service.dart';
+import '../../../../Services/parent_secure_storage.dart';
+import '../../../../Services/sync_fcm_handler.dart';
+import '../../../../Services/websocket_service.dart';
+import '../../../../Theme/theme_controller.dart';
 import '../Models/parent_models.dart';
 
 class ParentController extends ChangeNotifier {
+  StreamSubscription<WebSocketEvent>? _wsSubscription;
+  StreamSubscription<Map<String, dynamic>>? _fcmSubscription;
+
   ParentController() {
     _initMockData();
+    _wsSubscription = WebSocketService().events.listen(_handleWsEvent);
+    _fcmSubscription = SyncFcmHandler.parentEvents.listen(_handleFcmEvent);
     _bootstrapLocalStorageAndSync();
-    if (_childTransits.values.any((t) => t.isOnBus)) {
-      _startTransitTimer();
-    }
   }
 
   Future<void> _bootstrapLocalStorageAndSync() async {
     try {
       final prefs = await SharedPreferences.getInstance();
       await _purgeLegacyDummyPrefsIfNeeded(prefs);
-      await _loadSavedParentName(prefs);
+      await ParentSecureStorage.migrateLegacyPreferences(
+        prefs,
+        childIds: _children.map((c) => c.id).toList(),
+      );
+      await _loadSavedLinkedChildren();
+      await ParentSecureStorage.migrateLegacyPreferences(
+        prefs,
+        childIds: _children.map((c) => c.id).toList(),
+      );
+      await _loadSavedVisibleChildIds();
+      await _loadSavedParentName();
       await _loadSavedChildAvatars(prefs);
-      await _loadSavedHealthRecords(prefs);
+      await _loadSavedHealthRecords();
       await fetchProfileFromServer();
     } catch (e) {
-      debugPrint('[ParentSync] Bootstrap error: $e');
+      if (kDebugMode) {
+        debugPrint('[ParentSync] Bootstrap error: $e');
+      }
+    }
+  }
+
+  bool _hasServerChildren = false;
+
+  Future<void> _loadSavedLinkedChildren() async {
+    try {
+      final raw = await ParentSecureStorage.readLinkedChildrenJson();
+      if (raw == null || raw.trim().isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return;
+      final loaded = decoded
+          .whereType<Map>()
+          .map((e) => ChildProfile.fromJson(Map<String, dynamic>.from(e)))
+          .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+          .toList();
+      if (loaded.isNotEmpty) {
+        if (loaded.every((c) => c.id == 'child_1' || c.id == 'child_2') &&
+            !loaded.any((c) => c.id == 'child_3')) {
+          final firstParts = loaded.first.name.trim().split(RegExp(r'\s+'));
+          final surname = firstParts.length > 1 ? firstParts.last : 'Boora';
+          loaded.add(
+            ChildProfile(
+              id: 'child_3',
+              name: 'Rohan $surname',
+              rollNumber: '08',
+              program: 'Class 4',
+              semester: 'Section C',
+              avatarUrl: 'preset:aarav',
+              bloodGroup: 'A+ve',
+              mentorName: 'Mrs. Meera Roy (Class Teacher)',
+              mentorPhone: '+91 98450 44556',
+              overallAttendance: 96.4,
+              academicYear: '2026 - 2027',
+            ),
+          );
+        }
+        _children
+          ..clear()
+          ..addAll(loaded);
+        _hasServerChildren = true;
+        if (!_children.any((c) => c.id == _activeChildId)) {
+          _activeChildId = _children.first.id;
+        }
+        notifyListeners();
+      }
+    } catch (e) {
+      debugPrint('[ParentSync] Failed to load cached children: $e');
     }
   }
 
@@ -96,7 +168,8 @@ class ParentController extends ChangeNotifier {
     }
   }
 
-  Future<void> _loadSavedChildAvatars([SharedPreferences? existingPrefs]) async {
+  Future<void> _loadSavedChildAvatars(
+      [SharedPreferences? existingPrefs]) async {
     try {
       final prefs = existingPrefs ?? await SharedPreferences.getInstance();
       for (int i = 0; i < _children.length; i++) {
@@ -116,39 +189,44 @@ class ParentController extends ChangeNotifier {
     final clean = name.trim();
     _parentName = clean;
 
-    if (clean.isNotEmpty) {
-      final parts = clean.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+    if (clean.isNotEmpty && !_hasServerChildren) {
+      final parts =
+          clean.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
       if (parts.length >= 2) {
         final surname = parts.last;
         for (int i = 0; i < _children.length; i++) {
           final current = _children[i];
-          final childFirst = i == 0 ? 'Aarav' : 'Ananya';
-          _children[i] = current.copyWith(name: '$childFirst $surname');
+          if (current.id == 'child_1' ||
+              current.id == 'child_2' ||
+              current.id == 'child_3') {
+            final childFirst = current.id == 'child_1'
+                ? 'Aarav'
+                : (current.id == 'child_2' ? 'Ananya' : 'Rohan');
+            _children[i] = current.copyWith(name: '$childFirst $surname');
+          }
         }
       }
     }
 
     if (save) {
-      SharedPreferences.getInstance().then((prefs) {
-        prefs.setString('parent_full_name', clean);
-      });
+      unawaited(ParentSecureStorage.setParentFullName(clean));
     }
     notifyListeners();
   }
 
-  Future<void> _loadSavedParentName([SharedPreferences? existingPrefs]) async {
+  Future<void> _loadSavedParentName() async {
     try {
-      final prefs = existingPrefs ?? await SharedPreferences.getInstance();
-      final saved = prefs.getString('parent_full_name');
+      final details = await ParentSecureStorage.readGuardianDetails();
+      final saved = details['full_name'];
       if (saved != null && saved.trim().isNotEmpty) {
         setParentName(saved, save: false);
       }
-      _parentPhone = prefs.getString('parent_phone') ?? '';
-      _parentEmail = prefs.getString('parent_email') ?? '';
-      _parentCity = prefs.getString('parent_city') ?? '';
-      _guardianRelationship = prefs.getString('guardian_relationship') ?? '';
-      _emergencyContactPhone = prefs.getString('emergency_contact_phone') ?? '';
-      _guardianSyncPending = prefs.getBool('guardian_sync_pending') ?? false;
+      _parentPhone = details['phone'] ?? '';
+      _parentEmail = details['email'] ?? '';
+      _parentCity = details['city'] ?? '';
+      _guardianRelationship = details['relationship'] ?? '';
+      _emergencyContactPhone = details['emergency_phone'] ?? '';
+      _guardianSyncPending = details['sync_pending'] == 'true';
       notifyListeners();
     } catch (_) {}
   }
@@ -173,8 +251,8 @@ class ParentController extends ChangeNotifier {
       _guardianSyncPending || _pendingHealthSyncIds.isNotEmpty;
   final Set<String> _pendingHealthSyncIds = {};
 
-  /// Pulls official Guardian & Medical Records from the school server.
-  /// Defaults remain empty until provided by the server or edited in-app.
+  /// Pulls official Guardian, Linked Children, Academic Attendance, Leaves,
+  /// Bus Transit, Notices, Notifications & Medical Records from the school server.
   Future<void> fetchProfileFromServer() async {
     try {
       final dio = ApiClient().dio;
@@ -194,10 +272,48 @@ class ParentController extends ChangeNotifier {
         debugPrint('[ParentSync] Guardian fetch skipped/offline: $e');
       }
 
-      // 3. Fetch medical / health records per child from server
+      // 3. Fetch linked children from server
+      try {
+        final res = await dio.get('/api/v1/parent/students');
+        if (res.statusCode == 200) {
+          final raw = res.data is Map
+              ? ((res.data['data'] is Map
+                      ? res.data['data']['children']
+                      : null) ??
+                  res.data['children'] ??
+                  res.data['students'] ??
+                  res.data['data'])
+              : res.data;
+          if (raw is List) {
+            final serverChildren = raw
+                .whereType<Map>()
+                .map((e) => ChildProfile.fromJson(Map<String, dynamic>.from(e)))
+                .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+                .toList();
+            if (serverChildren.isNotEmpty) {
+              _children
+                ..clear()
+                ..addAll(serverChildren);
+              _hasServerChildren = true;
+              if (!_children.any((c) => c.id == _activeChildId)) {
+                _activeChildId = _children.first.id;
+              }
+              await ParentSecureStorage.writeLinkedChildrenJson(
+                jsonEncode(_children.map((c) => c.toJson()).toList()),
+              );
+            }
+          }
+        }
+      } catch (e) {
+        debugPrint('[ParentSync] Children fetch skipped/offline: $e');
+      }
+
+      // 4. Fetch per-child data from server
       for (final child in _children) {
+        // 4a. Health record
         try {
-          final res = await dio.get('/api/v1/parent/students/${child.id}/health-record');
+          final res = await dio
+              .get('/api/v1/parent/students/${child.id}/health-record');
           if (res.statusCode == 200 && res.data is Map) {
             final raw = res.data['data'] is Map ? res.data['data'] : res.data;
             final record = StudentHealthRecord.fromJson(
@@ -209,14 +325,251 @@ class ParentController extends ChangeNotifier {
             if (record.bloodGroup.isNotEmpty) {
               final idx = _children.indexWhere((c) => c.id == child.id);
               if (idx != -1) {
-                _children[idx] = _children[idx].copyWith(bloodGroup: record.bloodGroup);
+                _children[idx] =
+                    _children[idx].copyWith(bloodGroup: record.bloodGroup);
               }
             }
           }
         } catch (e) {
-          debugPrint('[ParentSync] Health fetch skipped for ${child.id}: $e');
+          if (kDebugMode) {
+            debugPrint('[ParentSync] Health fetch skipped for ${child.id}: $e');
+          }
         }
+
+        // 4b & 4c. Combined attendance (with fallback to /attendance/today & /attendance/subjects)
+        await _fetchChildAttendance(child.id);
+
+        // 4d. Leaves
+        try {
+          final res =
+              await dio.get('/api/v1/parent/students/${child.id}/leaves');
+          if (res.statusCode == 200) {
+            final raw = res.data is Map
+                ? (res.data['requests'] ??
+                    res.data['leaves'] ??
+                    res.data['data'])
+                : res.data;
+            if (raw is List) {
+              final serverLeaves = raw
+                  .whereType<Map>()
+                  .map((e) => LeaveRequest.fromJson(
+                      Map<String, dynamic>.from(e), child.id))
+                  .toList();
+              _leaveRequests.removeWhere((l) => l.childId == child.id);
+              _leaveRequests.addAll(serverLeaves);
+            }
+          }
+        } catch (_) {}
+
+        // 4e. Bus transit
+        try {
+          final res =
+              await dio.get('/api/v1/parent/students/${child.id}/transit');
+          if (res.statusCode == 200 && res.data is Map) {
+            final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+            final transit = StudentBusTransit.fromJson(
+              child.id,
+              Map<String, dynamic>.from(raw as Map),
+            );
+            _childTransits[child.id] = transit;
+            if (transit.isOnBus) {
+              _transitSimulationTimer?.cancel();
+            }
+          }
+        } catch (_) {}
+
+        // 4f. Mentors directory
+        try {
+          final res =
+              await dio.get('/api/v1/parent/students/${child.id}/mentors');
+          if (res.statusCode == 200) {
+            final raw = res.data is Map
+                ? (res.data['mentors'] ?? res.data['data'] ?? res.data['items'])
+                : res.data;
+            if (raw is List) {
+              final serverMentors = raw
+                  .whereType<Map>()
+                  .map((e) =>
+                      FacultyMentor.fromJson(Map<String, dynamic>.from(e)))
+                  .where((m) => m.name.isNotEmpty)
+                  .toList();
+              if (serverMentors.isNotEmpty) {
+                _childMentors[child.id] = serverMentors;
+              }
+            }
+          }
+        } catch (_) {}
+
+        // 4g. Report card
+        try {
+          final res =
+              await dio.get('/api/v1/parent/students/${child.id}/report-cards');
+          if (res.statusCode == 200 && res.data is Map) {
+            final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+            final card = ParentReportCard.fromJson(
+                Map<String, dynamic>.from(raw as Map));
+            if (card.subjects.isNotEmpty) {
+              _childReportCards[child.id] = card;
+            }
+          }
+        } catch (_) {}
+
+        // 4h. Weekly timetable (Monday..Saturday)
+        try {
+          final res =
+              await dio.get('/api/v1/parent/students/${child.id}/timetable');
+          if (res.statusCode == 200 && res.data is Map) {
+            final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+            if (raw is Map) {
+              final schedule = <String, List<PeriodAttendance>>{};
+              for (final entry in raw.entries) {
+                if (entry.value is List) {
+                  schedule[entry.key.toString()] = (entry.value as List)
+                      .whereType<Map>()
+                      .map((p) => PeriodAttendance.fromJson(
+                          Map<String, dynamic>.from(p)))
+                      .toList();
+                }
+              }
+              if (schedule.isNotEmpty) {
+                _childWeeklyTimetable[child.id] = schedule;
+              }
+            }
+          }
+        } catch (_) {}
+
+        // 4i. Daily homework & diary
+        try {
+          final res =
+              await dio.get('/api/v1/parent/students/${child.id}/homework');
+          if (res.statusCode == 200) {
+            final raw = res.data is Map
+                ? (res.data['items'] ??
+                    res.data['data'] ??
+                    res.data['homework'])
+                : res.data;
+            if (raw is List) {
+              final list = raw
+                  .whereType<Map>()
+                  .map((e) => Map<String, dynamic>.from(e))
+                  .toList();
+              if (list.isNotEmpty) {
+                _childHomeworks[child.id] = list;
+              }
+            }
+          }
+        } catch (_) {}
       }
+
+      // 5. Notices & Circulars
+      try {
+        final res = await dio.get('/api/v1/parent/notices');
+        if (res.statusCode == 200) {
+          final raw = res.data is Map
+              ? (res.data['notices'] ?? res.data['data'] ?? res.data['items'])
+              : res.data;
+          if (raw is List) {
+            final serverNotices = raw
+                .whereType<Map>()
+                .map((e) => CampusNotice.fromJson(Map<String, dynamic>.from(e)))
+                .toList();
+            if (serverNotices.isNotEmpty) {
+              _notices
+                ..clear()
+                ..addAll(serverNotices);
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 6. Campus Notifications Inbox
+      try {
+        final res = await dio.get('/api/v1/user/notifications',
+            queryParameters: {'page': 1, 'per_page': 50, 'unread_first': true});
+        if (res.statusCode == 200 && res.data is Map) {
+          final raw = res.data['notifications'] ?? res.data['data'];
+          if (raw is List) {
+            final serverNotifs = raw
+                .whereType<Map>()
+                .map((e) => ParentNotificationMessage.fromJson(
+                    Map<String, dynamic>.from(e)))
+                .toList();
+            if (serverNotifs.isNotEmpty) {
+              _notifications
+                ..clear()
+                ..addAll(serverNotifs);
+            }
+          }
+        }
+      } catch (_) {}
+
+      // 7. Support Contacts, Preferences & Hardware Enrollment + Realtime Socket
+      try {
+        final res = await dio.get('/api/v1/parent/support/contacts');
+        if (res.statusCode == 200) {
+          final raw = res.data is Map
+              ? (res.data['contacts'] ?? res.data['data'] ?? res.data['items'])
+              : res.data;
+          if (raw is List) {
+            final parsed = raw
+                .whereType<Map>()
+                .map((c) => {
+                      'title': (c['title'] ?? c['name'] ?? '').toString(),
+                      'phone': (c['phone'] ?? '').toString(),
+                    })
+                .where((c) => c['title']!.isNotEmpty && c['phone']!.isNotEmpty)
+                .toList();
+            if (parsed.isNotEmpty) {
+              _supportContacts
+                ..clear()
+                ..addAll(parsed);
+            }
+          }
+        }
+      } catch (_) {}
+
+      try {
+        final res = await dio.get('/api/v1/parent/preferences');
+        if (res.statusCode == 200 && res.data is Map) {
+          final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+          final data = Map<String, dynamic>.from(raw as Map);
+          if (data['daily_attendance_alerts'] is bool) {
+            _dailyAttendanceAlerts = data['daily_attendance_alerts'] as bool;
+            final prefs = await SharedPreferences.getInstance();
+            await prefs.setBool(
+              'daily_attendance_alerts_enabled',
+              _dailyAttendanceAlerts,
+            );
+          }
+          final themeStr = data['theme_mode']?.toString().toLowerCase();
+          if (themeStr == 'dark' || themeStr == 'light') {
+            ThemeController.setDarkMode(themeStr == 'dark');
+          }
+          if (data['visible_child_ids'] is List) {
+            final valid = (data['visible_child_ids'] as List)
+                .map((e) => e.toString())
+                .where((id) => _children.any((c) => c.id == id))
+                .toSet();
+            if (valid.isNotEmpty) {
+              _visibleChildIds
+                ..clear()
+                ..addAll(valid);
+              await ParentSecureStorage.writeVisibleChildIds(valid.toList());
+              final visible = children;
+              if (visible.isNotEmpty &&
+                  !visible.any((c) => c.id == _activeChildId)) {
+                _activeChildId = visible.first.id;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+
+      unawaited(KeyEnrollmentService.synchronizeWithServer());
+      if (!WebSocketService().isConnected) {
+        WebSocketService().connectAndJoinRoom(sessionId: '');
+      }
+
       notifyListeners();
     } catch (e) {
       debugPrint('[ParentSync] fetchProfileFromServer error: $e');
@@ -224,13 +577,14 @@ class ParentController extends ChangeNotifier {
   }
 
   Future<void> _applyGuardianServerData(Map<String, dynamic> data) async {
-    final prefs = await SharedPreferences.getInstance();
     final name = (data['name'] ?? data['full_name'] ?? '').toString().trim();
     final phone = (data['phone'] ?? data['mobile'] ?? '').toString().trim();
     final email = (data['email'] ?? '').toString().trim();
     final city = (data['city'] ?? data['address'] ?? '').toString().trim();
     final rel = (data['relationship'] ?? '').toString().trim();
-    final emerg = (data['emergency_phone'] ?? data['emergencyPhone'] ?? '').toString().trim();
+    final emerg = (data['emergency_phone'] ?? data['emergencyPhone'] ?? '')
+        .toString()
+        .trim();
 
     if (name.isNotEmpty) setParentName(name, save: true);
     _parentPhone = phone;
@@ -238,14 +592,22 @@ class ParentController extends ChangeNotifier {
     _parentCity = city;
     _guardianRelationship = rel;
     _emergencyContactPhone = emerg;
-
-    await prefs.setString('parent_phone', _parentPhone);
-    await prefs.setString('parent_email', _parentEmail);
-    await prefs.setString('parent_city', _parentCity);
-    await prefs.setString('guardian_relationship', _guardianRelationship);
-    await prefs.setString('emergency_contact_phone', _emergencyContactPhone);
-    await prefs.setBool('guardian_sync_pending', false);
     _guardianSyncPending = false;
+    final primaryChildId = data['primary_child_id']?.toString().trim() ?? '';
+    if (primaryChildId.isNotEmpty &&
+        _visibleChildIds.isEmpty &&
+        _children.any((c) => c.id == primaryChildId)) {
+      _activeChildId = primaryChildId;
+    }
+
+    await ParentSecureStorage.writeGuardianDetails(
+      phone: _parentPhone,
+      email: _parentEmail,
+      city: _parentCity,
+      relationship: _guardianRelationship,
+      emergencyPhone: _emergencyContactPhone,
+      syncPending: false,
+    );
   }
 
   Future<bool> _pushGuardianToServer() async {
@@ -261,34 +623,43 @@ class ParentController extends ChangeNotifier {
           'emergency_phone': _emergencyContactPhone,
         },
       );
-      return res.statusCode != null && res.statusCode! >= 200 && res.statusCode! < 300;
+      return res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300;
     } catch (e) {
-      debugPrint('[ParentSync] Guardian sync to server deferred: $e');
+      if (kDebugMode) {
+        debugPrint('[ParentSync] Guardian sync to server deferred: $e');
+      }
       return false;
     }
   }
 
-  Future<bool> _pushHealthToServer(String childId, StudentHealthRecord record) async {
+  Future<bool> _pushHealthToServer(
+      String childId, StudentHealthRecord record) async {
     try {
       final res = await ApiClient().dio.put(
-        '/api/v1/parent/students/$childId/health-record',
-        data: record.toJson(),
-      );
-      return res.statusCode != null && res.statusCode! >= 200 && res.statusCode! < 300;
+            '/api/v1/parent/students/$childId/health-record',
+            data: record.toJson(),
+          );
+      return res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300;
     } catch (e) {
-      debugPrint('[ParentSync] Health sync to server deferred for $childId: $e');
+      if (kDebugMode) {
+        debugPrint(
+            '[ParentSync] Health sync to server deferred for $childId: $e');
+      }
       return false;
     }
   }
 
   /// Retries syncing any pending local edits to the server.
   Future<void> syncPendingProfileChanges() async {
-    final prefs = await SharedPreferences.getInstance();
     if (_guardianSyncPending) {
       final ok = await _pushGuardianToServer();
       if (ok) {
         _guardianSyncPending = false;
-        await prefs.setBool('guardian_sync_pending', false);
+        await ParentSecureStorage.setGuardianSyncPending(false);
       }
     }
     for (final childId in _pendingHealthSyncIds.toList()) {
@@ -297,7 +668,7 @@ class ParentController extends ChangeNotifier {
         final ok = await _pushHealthToServer(childId, record);
         if (ok) {
           _pendingHealthSyncIds.remove(childId);
-          await prefs.setBool('health_sync_pending_$childId', false);
+          await ParentSecureStorage.setHealthSyncPending(childId, false);
         }
       }
     }
@@ -322,20 +693,23 @@ class ParentController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('parent_phone', _parentPhone);
-      await prefs.setString('parent_email', _parentEmail);
-      await prefs.setString('parent_city', _parentCity);
-      await prefs.setString('guardian_relationship', _guardianRelationship);
-      await prefs.setString('emergency_contact_phone', _emergencyContactPhone);
+      await ParentSecureStorage.writeGuardianDetails(
+        phone: _parentPhone,
+        email: _parentEmail,
+        city: _parentCity,
+        relationship: _guardianRelationship,
+        emergencyPhone: _emergencyContactPhone,
+      );
 
       final synced = await _pushGuardianToServer();
       _guardianSyncPending = !synced;
-      await prefs.setBool('guardian_sync_pending', _guardianSyncPending);
+      await ParentSecureStorage.setGuardianSyncPending(_guardianSyncPending);
       notifyListeners();
       return synced;
     } catch (e) {
-      debugPrint('Error saving guardian info: $e');
+      if (kDebugMode) {
+        debugPrint('Error saving guardian info: $e');
+      }
       return false;
     }
   }
@@ -350,27 +724,12 @@ class ParentController extends ChangeNotifier {
     return _healthRecords[childId]!;
   }
 
-  StudentHealthRecord get activeChildHealthRecord => healthRecordForChild(_activeChildId);
+  StudentHealthRecord get activeChildHealthRecord =>
+      healthRecordForChild(_activeChildId);
 
   Future<void> _persistHealthRecordLocally(
       String childId, StudentHealthRecord record) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('health_blood_$childId', record.bloodGroup);
-    await prefs.setString('health_allergies_$childId', record.allergies);
-    await prefs.setString('health_conditions_$childId', record.chronicConditions);
-    await prefs.setString('health_meds_$childId', record.dailyMedications);
-    await prefs.setString('health_directives_$childId', record.criticalDirectives);
-    await prefs.setString('health_ins_provider_$childId', record.insuranceProvider);
-    await prefs.setString('health_ins_policy_$childId', record.insurancePolicyNumber);
-    await prefs.setString('health_opd_$childId', record.campusClinicOpdId);
-    await prefs.setString('health_doc_name_$childId', record.primaryDoctorName);
-    await prefs.setString('health_doc_phone_$childId', record.primaryDoctorPhone);
-    await prefs.setString('health_hospital_$childId', record.preferredHospital);
-    await prefs.setBool('health_donor_$childId', record.isOrganDonor);
-    await prefs.setString('health_diet_$childId', record.dietaryNeeds);
-    await prefs.setString('health_height_$childId', record.heightCm);
-    await prefs.setString('health_weight_$childId', record.weightKg);
-    await prefs.setString('health_sensory_$childId', record.sensoryAids);
+    await ParentSecureStorage.writeHealthRecord(childId, record);
   }
 
   /// Saves health record locally and immediately syncs to server.
@@ -387,66 +746,34 @@ class ParentController extends ChangeNotifier {
 
     try {
       await _persistHealthRecordLocally(childId, record);
-      final prefs = await SharedPreferences.getInstance();
       final synced = await _pushHealthToServer(childId, record);
       if (synced) {
         _pendingHealthSyncIds.remove(childId);
       } else {
         _pendingHealthSyncIds.add(childId);
       }
-      await prefs.setBool('health_sync_pending_$childId', !synced);
+      await ParentSecureStorage.setHealthSyncPending(childId, !synced);
       notifyListeners();
       return synced;
     } catch (e) {
-      debugPrint('Error saving health record: $e');
+      if (kDebugMode) {
+        debugPrint('Error saving health record: $e');
+      }
       return false;
     }
   }
 
-  Future<void> _loadSavedHealthRecords([SharedPreferences? existingPrefs]) async {
+  Future<void> _loadSavedHealthRecords() async {
     try {
-      final prefs = existingPrefs ?? await SharedPreferences.getInstance();
       for (final child in _children) {
-        final blood = prefs.getString('health_blood_${child.id}') ?? '';
-        final allergies = prefs.getString('health_allergies_${child.id}') ?? '';
-        final conditions = prefs.getString('health_conditions_${child.id}') ?? '';
-        final meds = prefs.getString('health_meds_${child.id}') ?? '';
-        final directives = prefs.getString('health_directives_${child.id}') ?? '';
-        final insProvider = prefs.getString('health_ins_provider_${child.id}') ?? '';
-        final insPolicy = prefs.getString('health_ins_policy_${child.id}') ?? '';
-        final opd = prefs.getString('health_opd_${child.id}') ?? '';
-        final docName = prefs.getString('health_doc_name_${child.id}') ?? '';
-        final docPhone = prefs.getString('health_doc_phone_${child.id}') ?? '';
-        final hospital = prefs.getString('health_hospital_${child.id}') ?? '';
-        final isDonor = prefs.getBool('health_donor_${child.id}') ?? false;
-        final diet = prefs.getString('health_diet_${child.id}') ?? '';
-        final height = prefs.getString('health_height_${child.id}') ?? '';
-        final weight = prefs.getString('health_weight_${child.id}') ?? '';
-        final sensory = prefs.getString('health_sensory_${child.id}') ?? '';
-
-        if (prefs.getBool('health_sync_pending_${child.id}') == true) {
+        final stored = await ParentSecureStorage.readHealthRecord(child.id);
+        final pending = await ParentSecureStorage.isHealthSyncPending(child.id);
+        if (pending) {
           _pendingHealthSyncIds.add(child.id);
         }
-
-        _healthRecords[child.id] = StudentHealthRecord(
-          childId: child.id,
-          bloodGroup: blood,
-          allergies: allergies,
-          chronicConditions: conditions,
-          dailyMedications: meds,
-          criticalDirectives: directives,
-          insuranceProvider: insProvider,
-          insurancePolicyNumber: insPolicy,
-          campusClinicOpdId: opd,
-          primaryDoctorName: docName,
-          primaryDoctorPhone: docPhone,
-          preferredHospital: hospital,
-          isOrganDonor: isDonor,
-          dietaryNeeds: diet,
-          heightCm: height,
-          weightKg: weight,
-          sensoryAids: sensory,
-        );
+        if (stored != null) {
+          _healthRecords[child.id] = stored;
+        }
       }
       notifyListeners();
     } catch (_) {}
@@ -459,10 +786,113 @@ class ParentController extends ChangeNotifier {
   String get activeChildId => _activeChildId;
 
   final List<ChildProfile> _children = [];
-  List<ChildProfile> get children => List.unmodifiable(_children);
+  final Set<String> _visibleChildIds = {};
 
-  ChildProfile get activeChild =>
-      _children.firstWhere((c) => c.id == _activeChildId, orElse: () => _children.first);
+  /// Full list of linked children before display filtering.
+  List<ChildProfile> get allChildren => List.unmodifiable(_children);
+
+  /// Visible children currently selected to display across the app.
+  List<ChildProfile> get children {
+    if (_visibleChildIds.isEmpty) return List.unmodifiable(_children);
+    final filtered =
+        _children.where((c) => _visibleChildIds.contains(c.id)).toList();
+    if (filtered.isEmpty && _children.isNotEmpty) {
+      return List.unmodifiable([_children.first]);
+    }
+    return List.unmodifiable(filtered);
+  }
+
+  bool isChildVisible(String childId) =>
+      _visibleChildIds.isEmpty || _visibleChildIds.contains(childId);
+
+  Future<void> _loadSavedVisibleChildIds() async {
+    try {
+      final saved = await ParentSecureStorage.readVisibleChildIds();
+      if (saved.isEmpty) return;
+      final valid =
+          saved.where((id) => _children.any((c) => c.id == id)).toSet();
+      if (valid.isNotEmpty) {
+        _visibleChildIds
+          ..clear()
+          ..addAll(valid);
+        final visible = children;
+        if (visible.isNotEmpty && !visible.any((c) => c.id == _activeChildId)) {
+          _activeChildId = visible.first.id;
+        }
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> setVisibleChildren(Set<String> selectedIds) async {
+    final valid =
+        selectedIds.where((id) => _children.any((c) => c.id == id)).toSet();
+    if (valid.isEmpty) return;
+
+    _visibleChildIds
+      ..clear()
+      ..addAll(valid);
+
+    final visible = children;
+    if (visible.isNotEmpty && !visible.any((c) => c.id == _activeChildId)) {
+      _activeChildId = visible.first.id;
+    }
+    notifyListeners();
+
+    try {
+      await ParentSecureStorage.writeVisibleChildIds(valid.toList());
+    } catch (_) {}
+
+    unawaited(_syncPreferencesToServer());
+  }
+
+  bool _dailyAttendanceAlerts = true;
+  bool get dailyAttendanceAlerts => _dailyAttendanceAlerts;
+
+  Future<void> setDailyAttendanceAlerts(bool enabled) async {
+    _dailyAttendanceAlerts = enabled;
+    notifyListeners();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('daily_attendance_alerts_enabled', enabled);
+    } catch (_) {}
+    unawaited(_syncPreferencesToServer());
+  }
+
+  Future<void> syncPreferences() => _syncPreferencesToServer();
+
+  Future<void> _syncPreferencesToServer() async {
+    try {
+      await ApiClient().dio.put(
+        '/api/v1/parent/preferences',
+        data: {
+          'visible_child_ids': (_visibleChildIds.isNotEmpty
+                  ? _visibleChildIds
+                  : _children.map((c) => c.id))
+              .toList(),
+          'daily_attendance_alerts': _dailyAttendanceAlerts,
+          'theme_mode': ThemeController.themeMode.value == ThemeMode.dark
+              ? 'dark'
+              : 'light',
+          'biometric_enabled': false,
+        },
+      );
+    } catch (_) {}
+  }
+
+  ChildProfile get activeChild {
+    final visible = children;
+    if (visible.isNotEmpty) {
+      return visible.firstWhere(
+        (c) => c.id == _activeChildId,
+        orElse: () => visible.first,
+      );
+    }
+    return _children.firstWhere(
+      (c) => c.id == _activeChildId,
+      orElse: () => _children.first,
+    );
+  }
 
   // Today's classes for active child
   final Map<String, List<PeriodAttendance>> _childTodayClasses = {};
@@ -471,8 +901,7 @@ class ParentController extends ChangeNotifier {
 
   // Subject attendance for active child
   final Map<String, List<SubjectAttendance>> _childSubjects = {};
-  List<SubjectAttendance> get subjects =>
-      _childSubjects[_activeChildId] ?? [];
+  List<SubjectAttendance> get subjects => _childSubjects[_activeChildId] ?? [];
 
   // Leave requests for active child
   final List<LeaveRequest> _leaveRequests = [];
@@ -483,21 +912,60 @@ class ParentController extends ChangeNotifier {
   final List<CampusNotice> _notices = [];
   List<CampusNotice> get notices => List.unmodifiable(_notices);
 
-  // Faculty mentors
+  // Campus support contacts (hydrated from /api/v1/parent/support/contacts)
+  final List<Map<String, String>> _supportContacts = [
+    {'title': 'Academic Office Helpdesk', 'phone': '+91 80 2345 6789'},
+    {'title': 'Student Health Centre', 'phone': '+91 80 2345 6700'},
+    {'title': 'Dean of Student Affairs', 'phone': '+91 80 2345 6750'},
+  ];
+  List<Map<String, String>> get supportContacts =>
+      List.unmodifiable(_supportContacts);
+
+  // Faculty mentors (per-child server list with global fallback)
   final List<FacultyMentor> _mentors = [];
-  List<FacultyMentor> get mentors => List.unmodifiable(_mentors);
+  final Map<String, List<FacultyMentor>> _childMentors = {};
+  List<FacultyMentor> get mentors {
+    final serverList = _childMentors[_activeChildId];
+    if (serverList != null && serverList.isNotEmpty) {
+      return List.unmodifiable(serverList);
+    }
+    return List.unmodifiable(_mentors);
+  }
+
+  // Server-backed Report Cards, Weekly Timetable & Homework
+  final Map<String, ParentReportCard> _childReportCards = {};
+  ParentReportCard? reportCardForChild(String childId) =>
+      _childReportCards[childId];
+
+  final Map<String, Map<String, List<PeriodAttendance>>> _childWeeklyTimetable =
+      {};
+  Map<String, List<PeriodAttendance>>? weeklyTimetableForChild(
+          String childId) =>
+      _childWeeklyTimetable[childId];
+
+  final Map<String, List<Map<String, dynamic>>> _childHomeworks = {};
+  List<Map<String, dynamic>>? homeworksForChild(String childId) =>
+      _childHomeworks[childId];
 
   // Notifications from Faculty & Authorities
   final List<ParentNotificationMessage> _notifications = [];
-  List<ParentNotificationMessage> get notifications => List.unmodifiable(_notifications);
-  int get unreadNotificationsCount => _notifications.where((n) => !n.isRead && !n.isArchived).length;
-  int get archivedNotificationsCount => _notifications.where((n) => n.isArchived).length;
+  List<ParentNotificationMessage> get notifications =>
+      List.unmodifiable(_notifications);
+  int get unreadNotificationsCount =>
+      _notifications.where((n) => !n.isRead && !n.isArchived).length;
+  int get archivedNotificationsCount =>
+      _notifications.where((n) => n.isArchived).length;
 
   void markNotificationAsRead(String id) {
     final idx = _notifications.indexWhere((n) => n.id == id);
     if (idx != -1 && !_notifications[idx].isRead) {
       _notifications[idx].isRead = true;
       notifyListeners();
+      unawaited(ApiClient()
+          .dio
+          .patch('/api/v1/user/notifications/$id/read')
+          .then<void>((_) {})
+          .catchError((_) {}));
     }
   }
 
@@ -511,6 +979,11 @@ class ParentController extends ChangeNotifier {
     }
     if (changed) {
       notifyListeners();
+      unawaited(ApiClient()
+          .dio
+          .post('/api/v1/user/notifications/mark-all-read')
+          .then<void>((_) {})
+          .catchError((_) {}));
     }
   }
 
@@ -519,6 +992,13 @@ class ParentController extends ChangeNotifier {
     if (idx != -1) {
       _notifications[idx].isRead = !_notifications[idx].isRead;
       notifyListeners();
+      if (_notifications[idx].isRead) {
+        unawaited(ApiClient()
+            .dio
+            .patch('/api/v1/user/notifications/$id/read')
+            .then<void>((_) {})
+            .catchError((_) {}));
+      }
     }
   }
 
@@ -527,6 +1007,12 @@ class ParentController extends ChangeNotifier {
     if (idx != -1) {
       _notifications[idx].isStarred = !_notifications[idx].isStarred;
       notifyListeners();
+      unawaited(ApiClient()
+          .dio
+          .patch('/api/v1/user/notifications/$id/star',
+              data: {'is_starred': _notifications[idx].isStarred})
+          .then<void>((_) {})
+          .catchError((_) {}));
     }
   }
 
@@ -535,6 +1021,12 @@ class ParentController extends ChangeNotifier {
     if (idx != -1) {
       _notifications[idx].isArchived = true;
       notifyListeners();
+      unawaited(ApiClient()
+          .dio
+          .patch('/api/v1/user/notifications/$id/archive',
+              data: {'is_archived': true})
+          .then<void>((_) {})
+          .catchError((_) {}));
     }
   }
 
@@ -543,17 +1035,33 @@ class ParentController extends ChangeNotifier {
     if (idx != -1) {
       _notifications[idx].isArchived = false;
       notifyListeners();
+      unawaited(ApiClient()
+          .dio
+          .patch('/api/v1/user/notifications/$id/archive',
+              data: {'is_archived': false})
+          .then<void>((_) {})
+          .catchError((_) {}));
     }
   }
 
   void clearReadNotifications() {
     _notifications.removeWhere((n) => n.isRead && !n.isArchived);
     notifyListeners();
+    unawaited(ApiClient()
+        .dio
+        .delete('/api/v1/user/notifications/clear-read')
+        .then<void>((_) {})
+        .catchError((_) {}));
   }
 
   void deleteNotification(String id) {
     _notifications.removeWhere((n) => n.id == id);
     notifyListeners();
+    unawaited(ApiClient()
+        .dio
+        .delete('/api/v1/user/notifications/$id')
+        .then<void>((_) {})
+        .catchError((_) {}));
   }
 
   void addNotification(ParentNotificationMessage message) {
@@ -568,7 +1076,8 @@ class ParentController extends ChangeNotifier {
   StudentBusTransit? get activeChildTransit => _childTransits[_activeChildId];
   StudentBusTransit? childTransit(String childId) => _childTransits[childId];
   bool get isChildOnBus => _childTransits[_activeChildId]?.isOnBus ?? false;
-  bool isChildIdOnBus(String childId) => _childTransits[childId]?.isOnBus ?? false;
+  bool isChildIdOnBus(String childId) =>
+      _childTransits[childId]?.isOnBus ?? false;
 
   void tapRfidBoardBus(String childId) {
     final existing = _childTransits[childId];
@@ -615,17 +1124,20 @@ class ParentController extends ChangeNotifier {
     notifyListeners();
 
     // Trigger instant system push alert to parent
-    final child = _children.firstWhere((c) => c.id == childId, orElse: () => _children.first);
+    final child = _children.firstWhere((c) => c.id == childId,
+        orElse: () => _children.first);
     NotificationService().showNotification(
       id: childId.hashCode,
       title: '🚌 Bus Boarded Alert',
-      body: '${child.name} has tapped their RFID card and boarded ${existing.busNumber}. Live tracking is active.',
+      body:
+          '${child.name} has tapped their RFID card and boarded ${existing.busNumber}. Live tracking is active.',
     );
     addNotification(
       ParentNotificationMessage(
         id: 'rfid_board_${DateTime.now().millisecondsSinceEpoch}',
         title: 'Bus Boarded: RFID Scan Confirmed',
-        message: '${child.name} tapped their student RFID card and boarded ${existing.busNumber}. Real-time bus GPS tracking is currently active.',
+        message:
+            '${child.name} tapped their student RFID card and boarded ${existing.busNumber}. Real-time bus GPS tracking is currently active.',
         senderName: 'Campus Transport Authority',
         senderRole: 'RFID Gate & Fleet Logistics',
         senderDepartment: 'Security & Fleet Operations',
@@ -644,9 +1156,10 @@ class ParentController extends ChangeNotifier {
     final existing = _childTransits[childId];
     if (existing == null) return;
 
-    final reachedStage = existing.destinationType == TransitDestinationType.school
-        ? TransitStage.reachedSchool
-        : TransitStage.reachedHome;
+    final reachedStage =
+        existing.destinationType == TransitDestinationType.school
+            ? TransitStage.reachedSchool
+            : TransitStage.reachedHome;
 
     _childTransits[childId] = existing.copyWith(
       isOnBus: false, // Stops map tracking and restores Enrolled Student Card
@@ -665,18 +1178,23 @@ class ParentController extends ChangeNotifier {
     notifyListeners();
 
     // Trigger arrival / deboard alert to parent
-    final child = _children.firstWhere((c) => c.id == childId, orElse: () => _children.first);
-    final placeName = existing.destinationType == TransitDestinationType.school ? 'Campus' : 'Home';
+    final child = _children.firstWhere((c) => c.id == childId,
+        orElse: () => _children.first);
+    final placeName = existing.destinationType == TransitDestinationType.school
+        ? 'Campus'
+        : 'Home';
     NotificationService().showNotification(
       id: childId.hashCode + 1,
       title: '🏡 Safely Arrived at $placeName',
-      body: '${child.name} has safely reached $placeName (${existing.destinationCampus}). Live location tracking exited.',
+      body:
+          '${child.name} has safely reached $placeName (${existing.destinationCampus}). Live location tracking exited.',
     );
     addNotification(
       ParentNotificationMessage(
         id: 'rfid_deboard_${DateTime.now().millisecondsSinceEpoch}',
         title: 'Safe Arrival: Deboarded at $placeName',
-        message: '${child.name} tapped RFID and safely deboarded ${existing.busNumber} at $placeName. Transit logged successfully.',
+        message:
+            '${child.name} tapped RFID and safely deboarded ${existing.busNumber} at $placeName. Transit logged successfully.',
         senderName: 'Campus Transport Authority',
         senderRole: 'RFID Gate & Fleet Logistics',
         senderDepartment: 'Security & Fleet Operations',
@@ -700,7 +1218,8 @@ class ParentController extends ChangeNotifier {
     }
   }
 
-  List<StudentTransitStop> _updateStopsProgress(List<StudentTransitStop> stops, double progress) {
+  List<StudentTransitStop> _updateStopsProgress(
+      List<StudentTransitStop> stops, double progress) {
     return stops.map((stop) {
       final isCompleted = progress >= stop.progressFraction;
       final isNext = !isCompleted && (progress < stop.progressFraction);
@@ -713,7 +1232,8 @@ class ParentController extends ChangeNotifier {
 
   void _startTransitTimer() {
     _transitSimulationTimer?.cancel();
-    _transitSimulationTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) {
+    _transitSimulationTimer =
+        Timer.periodic(const Duration(milliseconds: 1500), (timer) {
       bool anyUpdated = false;
 
       for (final childId in _childTransits.keys) {
@@ -746,9 +1266,10 @@ class ParentController extends ChangeNotifier {
 
           if (newProgress >= 0.98) {
             // REACHED DESTINATION! Bus arrives at campus or home
-            final reachedStage = current.destinationType == TransitDestinationType.school
-                ? TransitStage.reachedSchool
-                : TransitStage.reachedHome;
+            final reachedStage =
+                current.destinationType == TransitDestinationType.school
+                    ? TransitStage.reachedSchool
+                    : TransitStage.reachedHome;
 
             _childTransits[childId] = current.copyWith(
               progressFraction: 1.0,
@@ -759,7 +1280,9 @@ class ParentController extends ChangeNotifier {
               reachedAt: DateTime.now(),
               currentLat: destLat,
               currentLng: destLng,
-              stops: current.stops.map((s) => s.copyWith(isCompleted: true, isNext: false)).toList(),
+              stops: current.stops
+                  .map((s) => s.copyWith(isCompleted: true, isNext: false))
+                  .toList(),
             );
             anyUpdated = true;
 
@@ -773,7 +1296,8 @@ class ParentController extends ChangeNotifier {
             });
           } else {
             final estMins = ((1.0 - newProgress) * 15).ceil().clamp(1, 20);
-            final remKm = double.parse(((1.0 - newProgress) * 5.2).clamp(0.1, 5.2).toStringAsFixed(1));
+            final remKm = double.parse(
+                ((1.0 - newProgress) * 5.2).clamp(0.1, 5.2).toStringAsFixed(1));
             final randomFluct = 34.0 + (sin(newProgress * 20) * 8.0).abs();
 
             TransitStage newStage;
@@ -806,8 +1330,282 @@ class ParentController extends ChangeNotifier {
     });
   }
 
+  Future<void> _fetchChildAttendance(String childId) async {
+    final dio = ApiClient().dio;
+    try {
+      final res = await dio.get('/api/v1/parent/students/$childId/attendance');
+      if (res.statusCode == 200 && res.data is Map) {
+        final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+        final map = Map<String, dynamic>.from(raw as Map);
+        if (map['today_periods'] is List) {
+          _childTodayClasses[childId] = (map['today_periods'] as List)
+              .whereType<Map>()
+              .map((e) =>
+                  PeriodAttendance.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+        if (map['subjects'] is List) {
+          _childSubjects[childId] = (map['subjects'] as List)
+              .whereType<Map>()
+              .map((e) =>
+                  SubjectAttendance.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+        final overallRaw = map['overall_percentage'];
+        if (overallRaw is num) {
+          final idx = _children.indexWhere((c) => c.id == childId);
+          if (idx != -1) {
+            _children[idx] = _children[idx]
+                .copyWith(overallAttendance: overallRaw.toDouble());
+          }
+        }
+        return;
+      }
+    } catch (_) {}
+
+    // Fallback to split endpoints
+    try {
+      final res =
+          await dio.get('/api/v1/parent/students/$childId/attendance/today');
+      if (res.statusCode == 200) {
+        final raw = res.data is Map
+            ? (res.data['periods'] ?? res.data['data'] ?? res.data['items'])
+            : res.data;
+        if (raw is List) {
+          _childTodayClasses[childId] = raw
+              .whereType<Map>()
+              .map((e) =>
+                  PeriodAttendance.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final res =
+          await dio.get('/api/v1/parent/students/$childId/attendance/subjects');
+      if (res.statusCode == 200) {
+        final raw = res.data is Map
+            ? (res.data['subjects'] ?? res.data['data'] ?? res.data['items'])
+            : res.data;
+        if (raw is List) {
+          _childSubjects[childId] = raw
+              .whereType<Map>()
+              .map((e) =>
+                  SubjectAttendance.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _fetchChildLeaves(String childId) async {
+    try {
+      final res =
+          await ApiClient().dio.get('/api/v1/parent/students/$childId/leaves');
+      if (res.statusCode == 200) {
+        final raw = res.data is Map
+            ? (res.data['requests'] ?? res.data['leaves'] ?? res.data['data'])
+            : res.data;
+        if (raw is List) {
+          final serverLeaves = raw
+              .whereType<Map>()
+              .map((e) =>
+                  LeaveRequest.fromJson(Map<String, dynamic>.from(e), childId))
+              .toList();
+          _leaveRequests.removeWhere((l) => l.childId == childId);
+          _leaveRequests.addAll(serverLeaves);
+          notifyListeners();
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _refreshInboxAndNotices() async {
+    final dio = ApiClient().dio;
+    try {
+      final res = await dio.get('/api/v1/parent/notices');
+      if (res.statusCode == 200) {
+        final raw = res.data is Map
+            ? (res.data['notices'] ?? res.data['data'] ?? res.data['items'])
+            : res.data;
+        if (raw is List) {
+          final serverNotices = raw
+              .whereType<Map>()
+              .map((e) => CampusNotice.fromJson(Map<String, dynamic>.from(e)))
+              .toList();
+          if (serverNotices.isNotEmpty) {
+            _notices
+              ..clear()
+              ..addAll(serverNotices);
+          }
+        }
+      }
+    } catch (_) {}
+
+    try {
+      final res = await dio.get('/api/v1/user/notifications',
+          queryParameters: {'page': 1, 'per_page': 50, 'unread_first': true});
+      if (res.statusCode == 200 && res.data is Map) {
+        final raw = res.data['notifications'] ?? res.data['data'];
+        if (raw is List) {
+          final serverNotifs = raw
+              .whereType<Map>()
+              .map((e) => ParentNotificationMessage.fromJson(
+                  Map<String, dynamic>.from(e)))
+              .toList();
+          if (serverNotifs.isNotEmpty) {
+            _notifications
+              ..clear()
+              ..addAll(serverNotifs);
+          }
+        }
+      }
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  void _handleFcmEvent(Map<String, dynamic> data) {
+    final type = (data['type'] ?? data['notification_type'] ?? '')
+        .toString()
+        .toLowerCase();
+    final studentId =
+        (data['student_id'] ?? data['child_id'] ?? _activeChildId).toString();
+    switch (type) {
+      case 'bus_transit_update':
+        _transitSimulationTimer?.cancel();
+        _transitSimulationTimer = null;
+        _childTransits[studentId] = StudentBusTransit.fromJson(studentId, data);
+        notifyListeners();
+      case 'gate_scan_alert':
+        unawaited(_refreshInboxAndNotices());
+      case 'attendance_alert':
+        unawaited(
+            _fetchChildAttendance(studentId).then((_) => notifyListeners()));
+      case 'leave_status_updated':
+        unawaited(_fetchChildLeaves(studentId));
+      default:
+        unawaited(_refreshInboxAndNotices());
+    }
+  }
+
+  void _handleWsEvent(WebSocketEvent event) {
+    final data = event.data;
+    switch (event.type) {
+      case WsEventType.busTransitUpdate:
+        final rawPayload = data['transit'] is Map
+            ? Map<String, dynamic>.from(data['transit'] as Map)
+            : (data['data'] is Map
+                ? Map<String, dynamic>.from(data['data'] as Map)
+                : Map<String, dynamic>.from(data));
+        final targetChildId = (rawPayload['child_id'] ??
+                data['child_id'] ??
+                data['student_id'] ??
+                _activeChildId)
+            .toString();
+        if (targetChildId.isEmpty) return;
+        _transitSimulationTimer?.cancel();
+        _transitSimulationTimer = null;
+        _childTransits[targetChildId] =
+            StudentBusTransit.fromJson(targetChildId, rawPayload);
+        notifyListeners();
+
+      case WsEventType.gateScanAlert:
+        final rawPayload = data['data'] is Map
+            ? Map<String, dynamic>.from(data['data'] as Map)
+            : Map<String, dynamic>.from(data);
+        final childId = (rawPayload['child_id'] ??
+                rawPayload['student_id'] ??
+                _activeChildId)
+            .toString();
+        final child = _children.firstWhere(
+          (c) => c.id == childId,
+          orElse: () => _children.first,
+        );
+        final direction = (rawPayload['direction'] ?? 'SCAN').toString();
+        final gateName = (rawPayload['gate_name'] ?? 'Campus Gate').toString();
+        final studentName =
+            (rawPayload['student_name'] ?? child.name).toString();
+        addNotification(
+          ParentNotificationMessage(
+            id: rawPayload['log_id']?.toString() ??
+                rawPayload['id']?.toString() ??
+                'gate_${DateTime.now().millisecondsSinceEpoch}',
+            title: rawPayload['title']?.toString() ??
+                'Campus Gate $direction Alert',
+            message: rawPayload['message']?.toString() ??
+                '$studentName recorded $direction at $gateName.',
+            senderName: 'Campus Security Desk',
+            senderRole: 'Gate Access Control',
+            senderType: NotificationSenderType.authority,
+            childId: childId,
+            childName: studentName,
+            timestamp: DateTime.now(),
+            priority: NotificationPriority.info,
+          ),
+        );
+
+      case WsEventType.attendanceAlert:
+        final studentId =
+            (data['student_id'] ?? data['child_id'] ?? _activeChildId)
+                .toString();
+        unawaited(
+            _fetchChildAttendance(studentId).then((_) => notifyListeners()));
+        final studentName = (data['student_name'] ?? '').toString();
+        final status = (data['status'] ?? 'updated').toString();
+        if (status == 'absent') {
+          addNotification(
+            ParentNotificationMessage(
+              id: 'att_${DateTime.now().millisecondsSinceEpoch}',
+              title: 'Attendance Alert: Marked Absent',
+              message:
+                  '${studentName.isNotEmpty ? studentName : 'Your ward'} was marked absent (${data['source'] ?? 'Class Register'}).',
+              senderName: 'Attendance System',
+              senderRole: 'Academic Office',
+              senderType: NotificationSenderType.authority,
+              childId: studentId,
+              childName: studentName,
+              timestamp: DateTime.now(),
+              priority: NotificationPriority.urgent,
+            ),
+          );
+        }
+
+      case WsEventType.leaveStatusUpdated:
+        final studentId =
+            (data['student_id'] ?? data['child_id'] ?? _activeChildId)
+                .toString();
+        unawaited(_fetchChildLeaves(studentId));
+
+      case WsEventType.parentNotification:
+        unawaited(_refreshInboxAndNotices());
+
+      default:
+        break;
+    }
+  }
+
+  Future<bool> cancelLeaveRequest(String leaveId) async {
+    final childId = _activeChildId;
+    try {
+      final res = await ApiClient().dio.post(
+            '/api/v1/parent/students/$childId/leaves/$leaveId/cancel',
+          );
+      if (res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300) {
+        _leaveRequests.removeWhere((l) => l.id == leaveId);
+        notifyListeners();
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
   @override
   void dispose() {
+    _wsSubscription?.cancel();
+    _fcmSubscription?.cancel();
     _transitSimulationTimer?.cancel();
     super.dispose();
   }
@@ -816,6 +1614,35 @@ class ParentController extends ChangeNotifier {
     if (_activeChildId == childId) return;
     _activeChildId = childId;
     notifyListeners();
+  }
+
+  /// Signs out the parent user, clears persisted session/verification state,
+  /// disconnects realtime sockets, and resets navigation to `/login`.
+  static Future<void> logout(BuildContext context) async {
+    try {
+      await AuthRepository(ApiClient()).signOut();
+    } catch (_) {}
+    try {
+      FacultyService.clear();
+    } catch (_) {}
+    try {
+      WebSocketService().disconnect();
+    } catch (_) {}
+
+    await ParentSecureStorage.clearAll();
+    final prefs = await SharedPreferences.getInstance();
+    for (final key in const [
+      ...ParentSecureStorage.legacyGuardianPrefKeys,
+      'parent_read_chats_v1',
+    ]) {
+      await prefs.remove(key);
+    }
+
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
+      '/login',
+      (route) => false,
+    );
   }
 
   Future<void> refreshData() async {
@@ -832,9 +1659,10 @@ class ParentController extends ChangeNotifier {
     required DateTime endDate,
     required String reason,
   }) {
+    final childId = _activeChildId;
     final newLeave = LeaveRequest(
       id: 'leave_${DateTime.now().millisecondsSinceEpoch}',
-      childId: _activeChildId,
+      childId: childId,
       leaveType: leaveType,
       startDate: startDate,
       endDate: endDate,
@@ -846,6 +1674,17 @@ class ParentController extends ChangeNotifier {
 
     _leaveRequests.insert(0, newLeave);
     notifyListeners();
+
+    unawaited(ApiClient()
+        .dio
+        .post('/api/v1/parent/students/$childId/leaves', data: {
+          'leave_type': leaveType,
+          'start_date': startDate.toIso8601String().split('T').first,
+          'end_date': endDate.toIso8601String().split('T').first,
+          'reason': reason,
+        })
+        .then<void>((_) {})
+        .catchError((_) {}));
   }
 
   void _initMockData() {
@@ -875,6 +1714,19 @@ class ParentController extends ChangeNotifier {
         mentorName: 'Mrs. Kavita Reddy (Class Teacher)',
         mentorPhone: '+91 98450 67890',
         overallAttendance: 91.2,
+        academicYear: '2026 - 2027',
+      ),
+      const ChildProfile(
+        id: 'child_3',
+        name: 'Rohan Boora',
+        rollNumber: '08',
+        program: 'Class 4',
+        semester: 'Section C',
+        avatarUrl: 'preset:aarav',
+        bloodGroup: 'A+ve',
+        mentorName: 'Mrs. Meera Roy (Class Teacher)',
+        mentorPhone: '+91 98450 44556',
+        overallAttendance: 96.4,
         academicYear: '2026 - 2027',
       ),
     ]);
@@ -1013,6 +1865,53 @@ class ParentController extends ChangeNotifier {
       ),
     ];
 
+    // Child 3 Classes Today (Class 4 School Routine)
+    _childTodayClasses['child_3'] = [
+      const PeriodAttendance(
+        periodNumber: 'Period 1',
+        subjectName: 'Mathematics',
+        subjectCode: 'MTH-04',
+        startTime: '09:00 AM',
+        endTime: '09:45 AM',
+        room: 'Class 4-C',
+        facultyName: 'Mrs. Meera Roy',
+        status: PeriodStatus.present,
+        timeMarked: '09:01 AM via RFID Gate',
+      ),
+      const PeriodAttendance(
+        periodNumber: 'Period 2',
+        subjectName: 'English Reading',
+        subjectCode: 'ENG-04',
+        startTime: '09:50 AM',
+        endTime: '10:35 AM',
+        room: 'Class 4-C',
+        facultyName: 'Ms. Priya Nair',
+        status: PeriodStatus.present,
+        timeMarked: '09:52 AM',
+      ),
+      const PeriodAttendance(
+        periodNumber: 'Period 3',
+        subjectName: 'Environmental Science',
+        subjectCode: 'EVS-04',
+        startTime: '10:50 AM',
+        endTime: '11:35 AM',
+        room: 'Class 4-C',
+        facultyName: 'Mrs. Meera Roy',
+        status: PeriodStatus.present,
+        timeMarked: '10:51 AM',
+      ),
+      const PeriodAttendance(
+        periodNumber: 'Period 4',
+        subjectName: 'Drawing & Games',
+        subjectCode: 'ART-04',
+        startTime: '11:40 AM',
+        endTime: '12:25 PM',
+        room: 'Activity Room',
+        facultyName: 'Mr. Arvind Joshi',
+        status: PeriodStatus.upcoming,
+      ),
+    ];
+
     // 3. Child 1 School Subjects
     _childSubjects['child_1'] = [
       const SubjectAttendance(
@@ -1098,6 +1997,38 @@ class ParentController extends ChangeNotifier {
       ),
     ];
 
+    // Child 3 School Subjects
+    _childSubjects['child_3'] = [
+      const SubjectAttendance(
+        subjectName: 'Mathematics',
+        code: 'MTH-04',
+        facultyName: 'Mrs. Meera Roy',
+        attendedClasses: 44,
+        totalClasses: 45,
+      ),
+      const SubjectAttendance(
+        subjectName: 'English Reading & Writing',
+        code: 'ENG-04',
+        facultyName: 'Ms. Priya Nair',
+        attendedClasses: 41,
+        totalClasses: 42,
+      ),
+      const SubjectAttendance(
+        subjectName: 'Environmental Science',
+        code: 'EVS-04',
+        facultyName: 'Mrs. Meera Roy',
+        attendedClasses: 38,
+        totalClasses: 40,
+      ),
+      const SubjectAttendance(
+        subjectName: 'Hindi Phonics',
+        code: 'HIN-04',
+        facultyName: 'Mr. Arvind Joshi',
+        attendedClasses: 35,
+        totalClasses: 38,
+      ),
+    ];
+
     // 4. Leave applications
     _leaveRequests.addAll([
       LeaveRequest(
@@ -1110,7 +2041,8 @@ class ParentController extends ChangeNotifier {
         status: LeaveStatus.approved,
         appliedAt: DateTime.now().subtract(const Duration(days: 9)),
         approvedBy: 'Dr. Rajeshwari Raman (Class Advisor)',
-        reviewRemarks: 'Approved upon doctor certificate verification. Attendance excused.',
+        reviewRemarks:
+            'Approved upon doctor certificate verification. Attendance excused.',
       ),
       LeaveRequest(
         id: 'leave_102',
@@ -1142,8 +2074,10 @@ class ParentController extends ChangeNotifier {
       CampusNotice(
         id: 'notice_1',
         title: 'Half-Yearly Examination Schedule Announced (Class 1 to 10)',
-        summary: 'Half-yearly exams commence Dec 08. Minimum 75% attendance mandatory for admit cards.',
-        fullContent: 'The Examination Directorate has released the official routine for the Half-Yearly Examinations. Admit cards will be handed over by respective Class Teachers next week. Students must be present in proper school uniform.',
+        summary:
+            'Half-yearly exams commence Dec 08. Minimum 75% attendance mandatory for admit cards.',
+        fullContent:
+            'The Examination Directorate has released the official routine for the Half-Yearly Examinations. Admit cards will be handed over by respective Class Teachers next week. Students must be present in proper school uniform.',
         publishedDate: DateTime.now().subtract(const Duration(hours: 4)),
         category: NoticeCategory.exam,
         isUrgent: true,
@@ -1152,8 +2086,10 @@ class ParentController extends ChangeNotifier {
       CampusNotice(
         id: 'notice_2',
         title: 'Term-1 Parent-Teacher Meeting (PTM)',
-        summary: 'Scheduled for Saturday, Nov 29 from 9:00 AM to 1:00 PM in respective classrooms.',
-        fullContent: 'All parents are warmly invited to attend the Term-1 PTM to discuss their ward\'s academic progress, class performance, and homework submissions with the Class Teacher and Subject Teachers.',
+        summary:
+            'Scheduled for Saturday, Nov 29 from 9:00 AM to 1:00 PM in respective classrooms.',
+        fullContent:
+            'All parents are warmly invited to attend the Term-1 PTM to discuss their ward\'s academic progress, class performance, and homework submissions with the Class Teacher and Subject Teachers.',
         publishedDate: DateTime.now().subtract(const Duration(days: 1)),
         category: NoticeCategory.event,
         publishedBy: 'School Administration',
@@ -1161,8 +2097,10 @@ class ParentController extends ChangeNotifier {
       CampusNotice(
         id: 'notice_3',
         title: 'Annual Sports Day & Winter Uniform Notification',
-        summary: 'Switch to winter uniform from Dec 01. Sports Day house trials start next week.',
-        fullContent: 'Starting Monday, Dec 01, all students are required to wear the official navy blue school blazer. Inter-house sports selection trials for track events and football will take place during zero periods.',
+        summary:
+            'Switch to winter uniform from Dec 01. Sports Day house trials start next week.',
+        fullContent:
+            'Starting Monday, Dec 01, all students are required to wear the official navy blue school blazer. Inter-house sports selection trials for track events and football will take place during zero periods.',
         publishedDate: DateTime.now().subtract(const Duration(days: 2)),
         category: NoticeCategory.academic,
         publishedBy: 'Physical Education Department',
@@ -1170,8 +2108,10 @@ class ParentController extends ChangeNotifier {
       CampusNotice(
         id: 'notice_4',
         title: 'Upcoming Festival Holiday Declaration',
-        summary: 'School and administrative offices will remain closed on Friday.',
-        fullContent: 'The school will remain closed for all students and staff this Friday on account of the festive holiday. Regular morning classes will resume on Monday at 8:00 AM sharp.',
+        summary:
+            'School and administrative offices will remain closed on Friday.',
+        fullContent:
+            'The school will remain closed for all students and staff this Friday on account of the festive holiday. Regular morning classes will resume on Monday at 8:00 AM sharp.',
         publishedDate: DateTime.now().subtract(const Duration(days: 4)),
         category: NoticeCategory.holiday,
         publishedBy: 'Principal\'s Office',
@@ -1216,19 +2156,28 @@ class ParentController extends ChangeNotifier {
     final isMorning = DateTime.now().hour < 12;
     _childTransits['child_1'] = StudentBusTransit(
       childId: 'child_1',
-      isOnBus: false, // Inactive by default: Gray & non-clickable until student enters bus and taps RFID
+      isOnBus:
+          false, // Inactive by default: Gray & non-clickable until student enters bus and taps RFID
       busNumber: 'Bus #14',
       vehiclePlate: 'KA-04-E-2048',
-      routeName: isMorning ? 'Route 14B • Morning School Express' : 'Route 14B • Evening Home Express',
+      routeName: isMorning
+          ? 'Route 14B • Morning School Express'
+          : 'Route 14B • Evening Home Express',
       driverName: 'Ramesh Sharma',
       driverPhone: '+91 98450 77665',
       driverRating: '4.9',
       driverExperience: '8 Yrs Exp',
       rfidCardNumber: 'RFID-88391-A',
       boardedAt: DateTime.now().subtract(const Duration(minutes: 6)),
-      pickupLocation: isMorning ? 'Green Valley Sector 4 Stop' : 'Campus Main North Tech Gate',
-      destinationCampus: isMorning ? 'Campus Main North Tech Gate' : 'Green Valley Residence (Home)',
-      destinationType: isMorning ? TransitDestinationType.school : TransitDestinationType.home,
+      pickupLocation: isMorning
+          ? 'Green Valley Sector 4 Stop'
+          : 'Campus Main North Tech Gate',
+      destinationCampus: isMorning
+          ? 'Campus Main North Tech Gate'
+          : 'Green Valley Residence (Home)',
+      destinationType: isMorning
+          ? TransitDestinationType.school
+          : TransitDestinationType.home,
       estimatedMinutes: 14,
       remainingKm: 4.8,
       currentSpeed: 38.0,
@@ -1322,6 +2271,44 @@ class ParentController extends ChangeNotifier {
           scheduledTime: '08:35 AM',
           isCompleted: false,
           progressFraction: 0.98,
+        ),
+      ],
+    );
+
+    _childTransits['child_3'] = StudentBusTransit(
+      childId: 'child_3',
+      isOnBus: false,
+      busNumber: 'Bus #08',
+      vehiclePlate: 'KA-04-F-1102',
+      routeName: 'Route 08A • Junior Wing Express',
+      driverName: 'Manjunath Gowda',
+      driverPhone: '+91 98450 33211',
+      driverRating: '4.8',
+      driverExperience: '6 Yrs Exp',
+      rfidCardNumber: 'RFID-77204-C',
+      boardedAt: DateTime.now().subtract(const Duration(minutes: 4)),
+      pickupLocation: 'Koramangala 4th Block Stop',
+      destinationCampus: 'Junior Wing Gate 2',
+      estimatedMinutes: 16,
+      remainingKm: 5.1,
+      currentSpeed: 32.0,
+      progressFraction: 0.14,
+      stage: TransitStage.inTransit,
+      stops: const [
+        StudentTransitStop(
+          stopId: 'stop_c3_1',
+          name: 'Koramangala 4th Block (Pickup)',
+          scheduledTime: '08:15 AM',
+          isCompleted: true,
+          progressFraction: 0.1,
+        ),
+        StudentTransitStop(
+          stopId: 'stop_c3_2',
+          name: 'Junior Wing Gate 2',
+          scheduledTime: '08:35 AM',
+          isCompleted: false,
+          isNext: true,
+          progressFraction: 0.95,
         ),
       ],
     );
@@ -1450,7 +2437,5 @@ class ParentController extends ChangeNotifier {
         isRead: true,
       ),
     ]);
-
-    _startTransitTimer();
   }
 }

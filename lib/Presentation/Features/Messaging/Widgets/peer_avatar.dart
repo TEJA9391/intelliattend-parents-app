@@ -22,26 +22,10 @@ class PeerAvatar extends StatelessWidget {
     this.showOnlineDot = false,
   });
 
-  /// Deterministic pastel backdrop derived from the name so a given peer
-  /// always gets the same color in both themes.
+  /// Neutral gray backdrop for default peer avatars across light and dark themes.
   static Color colorFor(String name, BuildContext context) {
-    const palette = [
-      Color(0xFF14B8A6),
-      Color(0xFF6B4EFF),
-      Color(0xFF3B82F6),
-      Color(0xFFF472B6),
-      Color(0xFFF59E0B),
-      Color(0xFF22C55E),
-      Color(0xFF8B5CF6),
-      Color(0xFFEF4444),
-      Color(0xFF0EA5E9),
-      Color(0xFF84CC16),
-    ];
-    var hash = 0;
-    for (final c in name.codeUnits) {
-      hash = (hash * 31 + c) & 0x7fffffff;
-    }
-    return palette[hash % palette.length];
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return isDark ? const Color(0xFF3F4650) : const Color(0xFFC5CCD4);
   }
 
   @override
@@ -53,7 +37,7 @@ class PeerAvatar extends StatelessWidget {
       height: radius * 2,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: hasImage ? Colors.transparent : const Color(0xFFDFE5E7),
+        color: hasImage ? Colors.transparent : colorFor(name, context),
         border: onlineRing
             ? Border.all(color: AppTheme.greenOnline, width: 2.5)
             : null,

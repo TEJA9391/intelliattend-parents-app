@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
@@ -1012,7 +1013,7 @@ class ExportReportsRepository {
         }
       }
     } catch (e) {
-      print('ExportReportsRepository: _fetchRealStudents error: $e');
+      debugPrint('ExportReportsRepository: _fetchRealStudents error: $e');
     }
     return students;
   }
@@ -1065,7 +1066,7 @@ class ExportReportsRepository {
         }
       }
     } catch (e) {
-      print('ExportReportsRepository: _fetchRealSessions error: $e');
+      debugPrint('ExportReportsRepository: _fetchRealSessions error: $e');
     }
     return sessions;
   }

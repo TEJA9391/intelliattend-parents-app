@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:intelli_attend_faculty/Theme/app_theme.dart';
+import 'package:intelli_attend_faculty/Core/config/app_config.dart';
 import 'package:intelli_attend_faculty/Data/Repositories/auth_repository.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -52,6 +53,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
           const SnackBar(
             content: Text("Password changed successfully!"),
             backgroundColor: AppTheme.accentTeal,
+            duration: Duration(seconds: 3),
           ),
         );
         Navigator.pop(context);
@@ -140,9 +142,8 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
                 isVisible: _newPasswordVisible,
                 onToggleVisibility: () => setState(() => _newPasswordVisible = !_newPasswordVisible),
                 validator: (v) {
-                  if (v!.isEmpty) return "Enter new password";
-                  if (v.length < 6) return "Password must be at least 6 characters";
-                  return null;
+                  if (v == null || v.isEmpty) return "Enter new password";
+                  return AppConfig.validateNewPassword(v);
                 },
               ),
               const SizedBox(height: 20),

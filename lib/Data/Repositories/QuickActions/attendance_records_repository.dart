@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Data/Models/QuickActions/attendance_record.dart';
 import 'package:intelli_attend_faculty/Services/persistence_service.dart';
@@ -106,7 +107,7 @@ class AttendanceRecordsRepository {
         return sessionsList;
       }
     } catch (e) {
-      print('AttendanceRecordsRepository: _fetchSessionsFromAnalytics error: $e');
+      debugPrint('AttendanceRecordsRepository: _fetchSessionsFromAnalytics error: $e');
     }
     return [];
   }
@@ -149,8 +150,8 @@ class AttendanceRecordsRepository {
                   final total = data['total'] is num ? (data['total'] as num).toInt() : 0;
                   totalAttended += attended;
                   if (totalStudents <= 3) {
-                    print('AttendanceRecords: student keys=${data.keys.toList()}');
-                    print('AttendanceRecords: student attended=$attended total=$total');
+                    debugPrint('AttendanceRecords: student keys=${data.keys.toList()}');
+                    debugPrint('AttendanceRecords: student attended=$attended total=$total');
                   }
                 }
               }
@@ -175,7 +176,7 @@ class AttendanceRecordsRepository {
         return sessionsList;
       }
     } catch (e) {
-      print('AttendanceRecordsRepository: _fetchSessionsFromSync error: $e');
+      debugPrint('AttendanceRecordsRepository: _fetchSessionsFromSync error: $e');
     }
 
     return [];
@@ -278,7 +279,7 @@ class AttendanceRecordsRepository {
         return recordsList;
       }
     } catch (e) {
-      print('AttendanceRecordsRepository: fetchSessionRecords error: $e');
+      debugPrint('AttendanceRecordsRepository: fetchSessionRecords error: $e');
     }
 
     return [];
@@ -403,7 +404,7 @@ class AttendanceRecordsRepository {
         };
       }
     } catch (e) {
-      print('AttendanceRecordsRepository: fetchSummary error: $e');
+      debugPrint('AttendanceRecordsRepository: fetchSummary error: $e');
     }
 
     return _emptySummary();

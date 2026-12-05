@@ -1,16 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
-import 'package:provider/provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intelli_attend_faculty/Theme/app_theme.dart';
 import 'package:intelli_attend_faculty/Data/Models/Auth/auth_session_model.dart';
-import 'package:intelli_attend_faculty/Data/Repositories/auth_repository.dart';
 import 'package:intelli_attend_faculty/Services/session_management_service.dart';
-import 'package:intelli_attend_faculty/Services/faculty_service.dart';
 import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
 import 'package:intelli_attend_faculty/Core/Models/device_data.dart';
-import 'package:intelli_attend_faculty/Presentation/Features/Auth/login_screen.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Faculty/device_detail_screen.dart';
+import 'package:intelli_attend_faculty/Presentation/Features/Parent/Controllers/parent_controller.dart';
 
 class LoginDevicesScreen extends StatefulWidget {
   const LoginDevicesScreen({super.key});
@@ -79,12 +75,21 @@ class _LoginDevicesScreenState extends State<LoginDevicesScreen> {
     if (mounted) {
       if (success) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("Logged out from $name"), backgroundColor: AppTheme.accentTeal),
+          SnackBar(
+            content: Text("Logged out from $name"),
+            backgroundColor: AppTheme.accentTeal,
+            duration: const Duration(seconds: 3),
+          ),
         );
         _loadAll();
       } else {
         setState(() => _isLoading = false);
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Failed to log out device")));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Failed to log out device"),
+            duration: Duration(seconds: 3),
+          ),
+        );
       }
     }
   }
@@ -116,14 +121,16 @@ class _LoginDevicesScreenState extends State<LoginDevicesScreen> {
     );
     if (confirm != true || !mounted) return;
     try {
-      final authRepo = context.read<AuthRepository>();
-      await authRepo.signOut();
-      FacultyService.clear();
-      final prefs = await SharedPreferences.getInstance();
-      if (!mounted) return;
-      Navigator.pop(context);
+      await ParentController.logout(context);
     } catch (e) {
-      if (mounted) ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Failed to log out.")));
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Failed to log out."),
+            duration: Duration(seconds: 3),
+          ),
+        );
+      }
     }
   }
 

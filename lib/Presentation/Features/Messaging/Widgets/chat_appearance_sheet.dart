@@ -122,7 +122,10 @@ class _ChatAppearanceSheetState extends State<_ChatAppearanceSheet> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not set wallpaper: $e')),
+          SnackBar(
+            content: Text('Could not set wallpaper: $e'),
+            duration: const Duration(seconds: 3),
+          ),
         );
       }
     } finally {

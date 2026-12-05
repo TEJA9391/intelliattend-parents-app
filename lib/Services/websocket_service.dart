@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:intelli_attend_faculty/Core/Models/websocket_event.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
+import 'package:intelli_attend_faculty/Core/Network/certificate_pinning.dart';
 import 'package:intelli_attend_faculty/Services/faculty_service.dart';
 
 class WebSocketService {
@@ -79,17 +80,17 @@ class WebSocketService {
     await _ws?.close();
     _ws = null;
 
-    String wsUrl;
-    try {
-      wsUrl = await _buildWsUrl();
-    } catch (e) {
-      debugPrint('[WS] URL build failed: $e');
-      _handleDisconnect();
-      return;
-    }
+    final wsUrl = await _buildAuthenticatedWsUrl();
+    final headers = await _buildAuthHeaders();
 
-    debugPrint('[WS] Connecting: $wsUrl');
-    final ws = await WebSocket.connect(wsUrl);
+    if (kDebugMode) {
+      final uri = Uri.tryParse(wsUrl);
+      debugPrint('[WS] Connecting: ${uri?.scheme}://${uri?.host}${uri?.path}');
+    }
+    final ws = await CertificatePinning.connectPinnedWebSocket(
+      wsUrl,
+      headers: headers,
+    );
     if (_isClosed) {
       await ws.close();
       return;
@@ -104,37 +105,76 @@ class WebSocketService {
     ws.listen(
       _onMessage,
       onError: (error) {
-        debugPrint('[WS] Error: $error');
+        if (kDebugMode) debugPrint('[WS] Error: $error');
         _handleDisconnect();
       },
       onDone: () {
-        debugPrint('[WS] Connection closed');
+        if (kDebugMode) debugPrint('[WS] Connection closed');
         _handleDisconnect();
       },
       cancelOnError: false,
     );
   }
 
-  Future<String> _buildWsUrl() async {
-    String? firebaseToken;
+  Future<Map<String, dynamic>> _buildAuthHeaders() async {
+    final headers = <String, dynamic>{};
     try {
       final user = FirebaseAuth.instance.currentUser;
       if (user != null) {
-        firebaseToken = await user.getIdToken();
+        final firebaseToken = await user.getIdToken();
+        if (firebaseToken != null && firebaseToken.isNotEmpty) {
+          headers['Authorization'] = 'Bearer $firebaseToken';
+          headers['X-Token-Type'] = 'firebase';
+        }
       }
     } catch (_) {}
+    return headers;
+  }
 
+  /// Obtains a short-lived single-use WS ticket from
+  /// `POST /api/v1/parent/websocket/ticket` and builds `/ws?ticket=...`.
+  ///
+  /// There is deliberately no token-in-URL fallback: query strings are
+  /// recorded by proxies, load balancers and crash reports, and long-lived
+  /// Firebase ID tokens must never be placed there. If the ticket endpoint is
+  /// unavailable the socket stays disconnected.
+  Future<String> _buildAuthenticatedWsUrl() async {
     final apiBaseUrl = ApiClient().baseUrl;
-    final baseUrl = apiBaseUrl.replaceFirst('https://', 'wss://');
-    debugPrint('[WS] Using baseUrl=$baseUrl (from ApiClient.baseUrl=$apiBaseUrl)');
-    final tokenParam = firebaseToken != null
-        ? 'token=$firebaseToken&token_type=firebase'
-        : '';
 
-    if (_sessionId != null && _sessionId!.isNotEmpty) {
-      return '$baseUrl/ws?session_id=$_sessionId&$tokenParam';
+    final res = await ApiClient().dio.post('/api/v1/parent/websocket/ticket');
+    if (res.statusCode == null ||
+        res.statusCode! < 200 ||
+        res.statusCode! >= 300 ||
+        res.data is! Map) {
+      throw StateError('WebSocket ticket endpoint rejected the request');
     }
-    return '$baseUrl/ws?$tokenParam';
+
+    final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+    final data = Map<String, dynamic>.from(raw as Map);
+    final wsPath = data['ws_path']?.toString().trim() ?? '/ws';
+    final ticket = data['ticket']?.toString().trim() ?? '';
+    if (ticket.isEmpty && !wsPath.contains('ticket=')) {
+      throw StateError('WebSocket ticket was not issued');
+    }
+
+    final url = CertificatePinning.buildWebSocketUrl(
+      apiBaseUrl: apiBaseUrl,
+      wsPath: wsPath,
+      ticket: ticket,
+    );
+
+    // The attendance room identifier is not an authorization token, but it
+    // still belongs in the ticket-scoped URL rather than a separate credential.
+    if (_sessionId != null && _sessionId!.isNotEmpty) {
+      final uri = Uri.parse(url);
+      return uri.replace(
+        queryParameters: {
+          ...uri.queryParameters,
+          'session_id': _sessionId!,
+        },
+      ).toString();
+    }
+    return url;
   }
 
   void _onMessage(dynamic message) {

@@ -316,7 +316,7 @@ class _StudentPhotoViewerDialogState extends State<StudentPhotoViewerDialog> {
         Navigator.of(context).pop();
         AppSnackBar.showSuccess(
           context,
-          'Profile photo saved permanently!',
+          'Profile photo saved!',
           icon: Icons.check_circle_rounded,
         );
       }

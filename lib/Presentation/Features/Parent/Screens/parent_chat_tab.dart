@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../Data/Models/Messaging/messaging_models.dart';
+import '../../../../Data/Repositories/Messaging/messaging_repository.dart';
 import '../../../../Data/Services/message_cache_service.dart';
 import '../../../../Services/persistence_service.dart';
 import '../../../../Theme/app_theme.dart';
@@ -31,6 +32,7 @@ class _ParentChatTabState extends State<ParentChatTab> {
   int _filterCategoryIndex =
       0; // 0: All, 1: Class Teacher, 2: Principal, 3: Timetable Faculty
   late Set<String> _readConversationIds;
+  List<ChatConversation>? _serverConversations;
 
   @override
   void initState() {
@@ -41,6 +43,18 @@ class _ParentChatTabState extends State<ParentChatTab> {
                 const <String>[],
           )
         : <String>{};
+    _loadServerConversations();
+  }
+
+  Future<void> _loadServerConversations() async {
+    try {
+      final repo = MessagingRepository();
+      if (!await repo.isBackendAvailable) return;
+      final res = await repo.fetchConversations();
+      if (res.success && res.data != null && res.data!.isNotEmpty && mounted) {
+        setState(() => _serverConversations = res.data);
+      }
+    } catch (_) {}
   }
 
   @override
@@ -725,9 +739,9 @@ class _ParentChatTabState extends State<ParentChatTab> {
                 color: const Color(0xFF2DD4BF).withValues(alpha: 0.15),
                 shape: BoxShape.circle,
               ),
-              child: const Icon(
+              child: Icon(
                 Icons.phone_in_talk_rounded,
-                color: Color(0xFF2DD4BF),
+                color: AppTheme.text(ctx),
                 size: 22,
               ),
             ),
@@ -778,8 +792,8 @@ class _ParentChatTabState extends State<ParentChatTab> {
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.phone_android_rounded,
-                      size: 16, color: Color(0xFF2DD4BF)),
+                  Icon(Icons.phone_android_rounded,
+                      size: 16, color: AppTheme.text(ctx)),
                   const SizedBox(width: 8),
                   Text(
                     peer.phone ?? 'Not available',
@@ -853,7 +867,11 @@ class _ParentChatTabState extends State<ParentChatTab> {
     final parentController = context.watch<ParentController>();
     final child = parentController.activeChild;
 
-    final allConversations = _getSchoolFacultyConversations(child)
+    final baseConversations =
+        (_serverConversations != null && _serverConversations!.isNotEmpty)
+            ? _serverConversations!
+            : _getSchoolFacultyConversations(child);
+    final allConversations = baseConversations
         .map((c) => _readConversationIds.contains(c.id) ? c.resetUnread() : c)
         .toList();
     final query = _searchController.text.trim().toLowerCase();
@@ -916,10 +934,11 @@ class _ParentChatTabState extends State<ParentChatTab> {
       ),
       body: Column(
         children: [
-          // 1. Child Selection Pills (Aarav / Ananya)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
-            child: SingleChildScrollView(
+          // 1. Child Selection Pills (hidden when only 1 child is selected)
+          if (parentController.children.length > 1)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+              child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               physics: const BouncingScrollPhysics(),
               child: Row(
@@ -1066,7 +1085,7 @@ class _ParentChatTabState extends State<ParentChatTab> {
                   )
                 : ListView.separated(
                     physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    padding: const EdgeInsets.fromLTRB(0, 6, 0, 100),
                     itemCount: filtered.length,
                     separatorBuilder: (_, __) => Divider(
                       height: 1,

@@ -206,13 +206,14 @@ class GuardianPortalSheet extends StatelessWidget {
             value: '${activeChild.name} (${activeChild.rollNumber})',
             isLast: true,
             onTap: () {
-              // Quick ward switch between children
+              // Cycle cleanly through all linked children
+              if (children.isEmpty) return;
               HapticFeedback.selectionClick();
-              final nextChild = children.firstWhere(
-                (c) => c.id != activeChild.id,
-                orElse: () => activeChild,
-              );
-              controller.switchChild(nextChild.id);
+              final currentIdx =
+                  children.indexWhere((c) => c.id == activeChild.id);
+              final nextIdx =
+                  currentIdx == -1 ? 0 : (currentIdx + 1) % children.length;
+              controller.switchChild(children[nextIdx].id);
             },
           ),
         ],

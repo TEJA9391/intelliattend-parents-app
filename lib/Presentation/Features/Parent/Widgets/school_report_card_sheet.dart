@@ -1,47 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../../../Services/report_card_pdf_service.dart';
 import '../../../../Theme/app_theme.dart';
+import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
 
-/// Data model describing one subject's Term-1 report card evaluation.
-class SubjectReportData {
-  final String name;
-  final String code;
-  final String grade;
-  final int totalMarks;
-  final int maxMarks;
-  final String summaryDetails;
-  final Color accentColor;
-  final String componentLabel;
-  final int componentScored;
-  final int componentMax;
-  final String examLabel;
-  final int examScored;
-  final int examMax;
-  final int classAverage;
-  final int classHighest;
-  final List<({String topic, String score, String grade})> unitBreakdown;
-
-  const SubjectReportData({
-    required this.name,
-    required this.code,
-    required this.grade,
-    required this.totalMarks,
-    this.maxMarks = 100,
-    required this.summaryDetails,
-    required this.accentColor,
-    required this.componentLabel,
-    required this.componentScored,
-    required this.componentMax,
-    required this.examLabel,
-    required this.examScored,
-    required this.examMax,
-    required this.classAverage,
-    required this.classHighest,
-    required this.unitBreakdown,
-  });
-}
+export '../Models/parent_models.dart' show SubjectReportData;
 
 /// Modal bottom sheet displaying the term report card and opening
 /// individual subject report cards on tap.
@@ -53,15 +18,25 @@ class SchoolReportCardSheet {
   ) {
     HapticFeedback.lightImpact();
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final serverCard = controller.reportCardForChild(child.id);
     final bool isJunior =
         child.id == 'child_2' || child.program.contains('7');
-    final subjects = _buildSubjectsForChild(isJunior);
+    final subjects = (serverCard != null && serverCard.subjects.isNotEmpty)
+        ? serverCard.subjects
+        : _buildSubjectsForChild(isJunior);
 
     final int sumMarks = subjects.fold(0, (acc, s) => acc + s.totalMarks);
-    final double overallPct =
-        subjects.isNotEmpty ? (sumMarks / (subjects.length * 100)) * 100 : 0.0;
-    final String overallGrade = overallPct >= 90 ? 'A1' : 'A2';
-    final String classRank = isJunior ? '2nd / 42' : '3rd / 45';
+    final int maxSum = subjects.fold(0, (acc, s) => acc + s.maxMarks);
+    final double computedPct =
+        maxSum > 0 ? (sumMarks / maxSum) * 100 : 0.0;
+    final double overallPct = (serverCard != null && serverCard.overallPercentage > 0)
+        ? serverCard.overallPercentage
+        : computedPct;
+    final String overallGrade = serverCard?.overallGrade ??
+        (overallPct >= 90 ? 'A1' : 'A2');
+    final String classRank = serverCard?.classRank ??
+        (isJunior ? '2nd / 42' : '3rd / 45');
+    final String termLabel = serverCard?.termLabel ?? 'Term 1 Assessment';
 
     int totalAttended = 0;
     int totalClasses = 0;
@@ -69,8 +44,9 @@ class SchoolReportCardSheet {
       totalAttended += s.attendedClasses;
       totalClasses += s.totalClasses;
     }
-    final double attPct =
-        totalClasses > 0 ? (totalAttended / totalClasses) * 100 : 94.5;
+    final double attPct = (serverCard != null && serverCard.attendancePercentage > 0)
+        ? serverCard.attendancePercentage
+        : (totalClasses > 0 ? (totalAttended / totalClasses) * 100 : 94.5);
 
     showModalBottomSheet(
       context: context,
@@ -121,7 +97,7 @@ class SchoolReportCardSheet {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${child.name} • ${child.program} (${child.semester}) • Term 1 Assessment',
+                          '${child.name} • ${child.program} (${child.semester}) • $termLabel',
                           style: TextStyle(
                             color: AppTheme.textSecondary(ctx),
                             fontSize: 12,
@@ -181,12 +157,12 @@ class SchoolReportCardSheet {
                     _summaryMetric(
                       'Class Rank',
                       classRank,
-                      const Color(0xFF3B82F6),
+                      const Color(0xFF10B981),
                     ),
                     _summaryMetric(
                       'Attendance',
                       '${attPct.toStringAsFixed(1)}%',
-                      const Color(0xFF8B5CF6),
+                      const Color(0xFF2DD4BF),
                     ),
                   ],
                 ),
@@ -247,6 +223,7 @@ class SchoolReportCardSheet {
                                 child: child,
                                 report: s,
                                 attendance: matchedAtt,
+                                parentName: controller.parentName,
                               ),
                             ),
                           );
@@ -270,14 +247,14 @@ class SchoolReportCardSheet {
                                 width: 38,
                                 height: 38,
                                 decoration: BoxDecoration(
-                                  color: s.accentColor.withValues(alpha: 0.15),
+                                  color: s.markColor.withValues(alpha: 0.15),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 alignment: Alignment.center,
                                 child: Text(
                                   s.grade,
                                   style: TextStyle(
-                                    color: s.accentColor,
+                                    color: s.markColor,
                                     fontWeight: FontWeight.w900,
                                     fontSize: 14,
                                   ),
@@ -311,7 +288,7 @@ class SchoolReportCardSheet {
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 8),
                               Icon(
                                 Icons.arrow_forward_ios_rounded,
                                 size: 14,
@@ -325,11 +302,105 @@ class SchoolReportCardSheet {
                   },
                 ),
               ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton.icon(
+                  onPressed: () => _handleOverallDownload(
+                    ctx,
+                    child: child,
+                    subjects: subjects,
+                    overallPct: overallPct,
+                    overallGrade: overallGrade,
+                    classRank: classRank,
+                    attPct: attPct,
+                    parentName: controller.parentName,
+                  ),
+                  icon: const Icon(Icons.download_rounded, size: 19),
+                  label: const Text(
+                    'Download Overall Report Card (PDF)',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.5),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF2DD4BF),
+                    foregroundColor: Colors.black,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
         );
       },
     );
+  }
+
+  static Future<void> _handleOverallDownload(
+    BuildContext context, {
+    required ChildProfile child,
+    required List<SubjectReportData> subjects,
+    required double overallPct,
+    required String overallGrade,
+    required String classRank,
+    required double attPct,
+    String? parentName,
+  }) async {
+    HapticFeedback.lightImpact();
+    try {
+      await ReportCardPdfService.downloadOverallReportCard(
+        child: child,
+        subjects: subjects,
+        overallPercentage: overallPct,
+        overallGrade: overallGrade,
+        classRank: classRank,
+        attendancePercentage: attPct,
+        parentName: parentName,
+      );
+      if (context.mounted) {
+        AppSnackBar.showSuccess(
+          context,
+          'Overall Report Card PDF saved',
+          icon: Icons.picture_as_pdf_rounded,
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        AppSnackBar.showError(context, 'Failed to generate Report Card PDF');
+      }
+    }
+  }
+
+  static Future<void> _handleSubjectDownload(
+    BuildContext context, {
+    required ChildProfile child,
+    required SubjectReportData report,
+    SubjectAttendance? attendance,
+    String? parentName,
+  }) async {
+    HapticFeedback.lightImpact();
+    try {
+      await ReportCardPdfService.downloadSubjectReportCard(
+        child: child,
+        report: report,
+        attendance: attendance,
+        parentName: parentName,
+      );
+      if (context.mounted) {
+        AppSnackBar.showSuccess(
+          context,
+          '${report.name} Report Card PDF saved',
+          icon: Icons.picture_as_pdf_rounded,
+        );
+      }
+    } catch (_) {
+      if (context.mounted) {
+        AppSnackBar.showError(context, 'Failed to generate Subject PDF');
+      }
+    }
   }
 
   static Widget _summaryMetric(String label, String value, Color color) {
@@ -378,7 +449,7 @@ class SchoolReportCardSheet {
         summaryDetails: isJunior
             ? 'Internal: 20/20 • Theory: 77/80'
             : 'Internal: 19/20 • Theory: 77/80',
-        accentColor: const Color(0xFF2DD4BF),
+        accentColor: const Color(0xFF10B981),
         componentLabel: 'Internal & Notebook',
         componentScored: isJunior ? 20 : 19,
         componentMax: 20,
@@ -407,7 +478,7 @@ class SchoolReportCardSheet {
         summaryDetails: isJunior
             ? 'Practicals: 19/20 • Theory: 75/80'
             : 'Practicals: 20/20 • Theory: 72/80',
-        accentColor: const Color(0xFF3B82F6),
+        accentColor: const Color(0xFF10B981),
         componentLabel: 'Lab Practicals & Activity',
         componentScored: isJunior ? 19 : 20,
         componentMax: 20,
@@ -459,7 +530,7 @@ class SchoolReportCardSheet {
         summaryDetails: isJunior
             ? 'Project: 19/20 • Theory: 72/80'
             : 'Project: 18/20 • Theory: 70/80',
-        accentColor: const Color(0xFF8B5CF6),
+        accentColor: const Color(0xFF10B981),
         componentLabel: 'Term Project & Map Work',
         componentScored: isJunior ? 19 : 18,
         componentMax: 20,
@@ -482,7 +553,7 @@ class SchoolReportCardSheet {
         summaryDetails: isJunior
             ? 'Internal: 19/20 • Written: 71/80'
             : 'Internal: 19/20 • Written: 68/80',
-        accentColor: const Color(0xFFF59E0B),
+        accentColor: const Color(0xFF10B981),
         componentLabel: 'Oral & Internal Assessment',
         componentScored: 19,
         componentMax: 20,
@@ -507,7 +578,7 @@ class SchoolReportCardSheet {
           grade: 'A1',
           totalMarks: 98,
           summaryDetails: 'Lab Practical: 30/30 • Written: 68/70',
-          accentColor: Color(0xFF06B6D4),
+          accentColor: Color(0xFF10B981),
           componentLabel: 'Coding Lab Practical',
           componentScored: 30,
           componentMax: 30,
@@ -535,18 +606,22 @@ class SubjectReportCardScreen extends StatelessWidget {
   final ChildProfile child;
   final SubjectReportData report;
   final SubjectAttendance? attendance;
+  final String? parentName;
 
   const SubjectReportCardScreen({
     super.key,
     required this.child,
     required this.report,
     this.attendance,
+    this.parentName,
   });
 
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final double ratio = (report.totalMarks / report.maxMarks).clamp(0.0, 1.0);
+    final Color scoreColor = report.markColor;
+    final bool isPassing = report.percentage >= 35.0;
 
     return Scaffold(
       backgroundColor: AppTheme.bg(context),
@@ -582,6 +657,22 @@ class SubjectReportCardScreen extends StatelessWidget {
             ),
           ],
         ),
+        actions: [
+          IconButton(
+            tooltip: 'Download Subject Report Card (PDF)',
+            icon: const Icon(
+              Icons.download_rounded,
+              color: Color(0xFF2DD4BF),
+            ),
+            onPressed: () => SchoolReportCardSheet._handleSubjectDownload(
+              context,
+              child: child,
+              report: report,
+              attendance: attendance,
+              parentName: parentName,
+            ),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
@@ -594,7 +685,7 @@ class SubjectReportCardScreen extends StatelessWidget {
               color: AppTheme.card(context),
               borderRadius: BorderRadius.circular(20),
               border: Border.all(
-                color: report.accentColor.withValues(alpha: isDark ? 0.4 : 0.28),
+                color: scoreColor.withValues(alpha: isDark ? 0.4 : 0.28),
                 width: 1.2,
               ),
               boxShadow: [
@@ -615,7 +706,7 @@ class SubjectReportCardScreen extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 9, vertical: 4),
                       decoration: BoxDecoration(
-                        color: report.accentColor.withValues(alpha: 0.15),
+                        color: scoreColor.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
@@ -623,7 +714,7 @@ class SubjectReportCardScreen extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
-                          color: report.accentColor,
+                          color: scoreColor,
                         ),
                       ),
                     ),
@@ -631,15 +722,15 @@ class SubjectReportCardScreen extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                        color: scoreColor.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(20),
                       ),
                       child: Text(
                         'Grade ${report.grade} • Term 1',
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: Color(0xFF10B981),
+                          color: scoreColor,
                         ),
                       ),
                     ),
@@ -663,7 +754,7 @@ class SubjectReportCardScreen extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 34,
                         fontWeight: FontWeight.w900,
-                        color: report.accentColor,
+                        color: scoreColor,
                         height: 1,
                       ),
                     ),
@@ -687,8 +778,7 @@ class SubjectReportCardScreen extends StatelessWidget {
                     value: ratio,
                     minHeight: 8,
                     backgroundColor: AppTheme.surface(context),
-                    valueColor:
-                        AlwaysStoppedAnimation<Color>(report.accentColor),
+                    valueColor: AlwaysStoppedAnimation<Color>(scoreColor),
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -714,8 +804,10 @@ class SubjectReportCardScreen extends StatelessWidget {
                       child: _statBox(
                         context,
                         'Status',
-                        report.totalMarks >= 35 ? 'Distinction' : 'Pass',
-                        valueColor: const Color(0xFF10B981),
+                        !isPassing
+                            ? 'Needs Focus'
+                            : (report.percentage >= 75 ? 'Distinction' : 'Pass'),
+                        valueColor: scoreColor,
                       ),
                     ),
                   ],
@@ -732,7 +824,7 @@ class SubjectReportCardScreen extends StatelessWidget {
             isDark: isDark,
             title: 'Assessment Breakdown',
             icon: Icons.assessment_rounded,
-            iconColor: const Color(0xFF3B82F6),
+            iconColor: scoreColor,
             child: Column(
               children: [
                 _buildComponentBar(
@@ -740,7 +832,7 @@ class SubjectReportCardScreen extends StatelessWidget {
                   label: report.componentLabel,
                   scored: report.componentScored,
                   max: report.componentMax,
-                  color: report.accentColor,
+                  color: scoreColor,
                 ),
                 const SizedBox(height: 14),
                 _buildComponentBar(
@@ -748,74 +840,13 @@ class SubjectReportCardScreen extends StatelessWidget {
                   label: report.examLabel,
                   scored: report.examScored,
                   max: report.examMax,
-                  color: const Color(0xFF3B82F6),
+                  color: scoreColor,
                 ),
               ],
             ),
           ),
 
-          const SizedBox(height: 14),
-
-          // 3. Unit / Topic Evaluation
-          _buildSectionCard(
-            context,
-            isDark: isDark,
-            title: 'Topic-Wise Evaluation',
-            icon: Icons.topic_rounded,
-            iconColor: const Color(0xFF8B5CF6),
-            child: Column(
-              children: List.generate(report.unitBreakdown.length, (i) {
-                final u = report.unitBreakdown[i];
-                return Column(
-                  children: [
-                    if (i > 0) const Divider(height: 16),
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            u.topic,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.text(context),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          u.score,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.bold,
-                            color: AppTheme.textSecondary(context),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 2.5),
-                          decoration: BoxDecoration(
-                            color: report.accentColor.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            u.grade,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.bold,
-                              color: report.accentColor,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                );
-              }),
-            ),
-          ),
-
-          // 4. Subject Teacher & Attendance (when available)
+          // 3. Subject Teacher & Attendance (when available)
           if (attendance != null) ...[
             const SizedBox(height: 14),
             _buildSectionCard(
@@ -870,6 +901,33 @@ class SubjectReportCardScreen extends StatelessWidget {
               ),
             ),
           ],
+          const SizedBox(height: 18),
+          SizedBox(
+            width: double.infinity,
+            height: 50,
+            child: ElevatedButton.icon(
+              onPressed: () => SchoolReportCardSheet._handleSubjectDownload(
+                context,
+                child: child,
+                report: report,
+                attendance: attendance,
+                parentName: parentName,
+              ),
+              icon: const Icon(Icons.download_rounded, size: 19),
+              label: Text(
+                'Download ${report.code} Report Card (PDF)',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+              ),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF2DD4BF),
+                foregroundColor: Colors.black,
+                elevation: 0,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );

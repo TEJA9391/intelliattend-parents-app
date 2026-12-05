@@ -179,7 +179,10 @@ class _ForwardScreenState extends State<ForwardScreen> {
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Messages forwarded')),
+        const SnackBar(
+          content: Text('Messages forwarded'),
+          duration: Duration(seconds: 3),
+        ),
       );
     }
   }

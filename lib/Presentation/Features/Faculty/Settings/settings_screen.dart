@@ -1,7 +1,7 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
-import 'package:intelli_attend_faculty/Core/Services/security_controller.dart';
 
 class SettingsScreen extends StatefulWidget {
   final VoidCallback onBackPressed;
@@ -46,11 +46,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _buildServerSection(),
-            const SizedBox(height: 24),
-            _buildSecuritySection(),
-            const SizedBox(height: 24),
-            _buildHelpSection(),
+            if (!kReleaseMode) ...[
+              _buildServerSection(),
+              const SizedBox(height: 24),
+              _buildHelpSection(),
+            ],
           ],
         ),
       ),
@@ -141,62 +141,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildSecuritySection() {
-    return Consumer<SecurityController>(
-      builder: (context, security, _) {
-        return Card(
-          color: const Color(0xFF1E293B),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text("🔒 Security", style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Colors.white)),
-                const SizedBox(height: 16),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text("Lock app on background", style: TextStyle(color: Colors.white, fontSize: 14)),
-                  subtitle: const Text("Require fingerprint when you return to the app", style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
-                  value: security.biometricLockEnabled,
-                  activeColor: const Color(0xFF10B981),
-                  onChanged: (value) async {
-                    if (value) {
-                      security.lock();
-                      final didAuth = await security.authenticate();
-                      if (!didAuth) {
-                        security.unlock();
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text("Biometric verification failed. Cannot enable lock."),
-                              backgroundColor: Color(0xFFEF4444),
-                            ),
-                          );
-                        }
-                        return;
-                      }
-                    }
-                    if (context.mounted) {
-                      security.setBiometricLockEnabled(value);
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(value ? "App lock enabled" : "App lock disabled"),
-                          backgroundColor: const Color(0xFF10B981),
-                        ),
-                      );
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-        );
-      },
     );
   }
 

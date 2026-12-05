@@ -24,7 +24,7 @@ class _LockScreenState extends State<LockScreen> {
         onTap: _handleTap,
         behavior: HitTestBehavior.opaque,
         child: Container(
-          color: Colors.black.withValues(alpha: 0.6),
+          color: const Color(0xFF0B1220),
           child: Center(
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 48),
@@ -32,7 +32,7 @@ class _LockScreenState extends State<LockScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    Icons.fingerprint,
+                    Icons.lock_open_rounded,
                     color: Colors.white.withValues(alpha: 0.8),
                     size: 64,
                   ),

@@ -36,6 +36,12 @@ enum WsEventType {
   presenceUpdate,
   callEvent,
   conversationSync,
+  // ── Parent Transit, Gate & Alert events ────────────────────
+  busTransitUpdate,
+  gateScanAlert,
+  attendanceAlert,
+  leaveStatusUpdated,
+  parentNotification,
   // ── ─────────────────────────────────────────────────────────
   heartbeat,
   unknown,
@@ -54,8 +60,13 @@ class WebSocketEvent {
 
   factory WebSocketEvent.fromJson(Map<String, dynamic> json) {
     final rawType = json['type']?.toString() ?? json['event']?.toString() ?? '';
+    var parsedType = _parseType(rawType);
+    if (parsedType == WsEventType.unknown &&
+        json['notification_type'] != null) {
+      parsedType = WsEventType.parentNotification;
+    }
     return WebSocketEvent(
-      type: _parseType(rawType),
+      type: parsedType,
       data: json,
     );
   }
@@ -146,6 +157,18 @@ class WebSocketEvent {
         return WsEventType.callEvent;
       case 'conversation_sync':
         return WsEventType.conversationSync;
+      case 'bus_transit_update':
+        return WsEventType.busTransitUpdate;
+      case 'gate_scan_alert':
+        return WsEventType.gateScanAlert;
+      case 'attendance_alert':
+        return WsEventType.attendanceAlert;
+      case 'leave_status_updated':
+        return WsEventType.leaveStatusUpdated;
+      case 'notification':
+      case 'broadcast':
+      case 'parent_notification':
+        return WsEventType.parentNotification;
       // ── ──────────────────────────────────────────────────────
       case 'heartbeat':
       case 'pong':

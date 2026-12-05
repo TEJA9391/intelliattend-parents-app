@@ -271,7 +271,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: [
-              const Icon(Icons.block_rounded, color: AppTheme.errorRed, size: 20),
+              Icon(Icons.block_rounded,
+                  color: AppTheme.text(context), size: 20),
               const SizedBox(width: 10),
               Text('You can\'t send messages to this chat',
                   style: GoogleFonts.inter(color: AppTheme.textSecondary(context), fontSize: 13, fontWeight: FontWeight.w600)),
@@ -481,7 +482,8 @@ class _MentionPanel extends StatelessWidget {
                   CircleAvatar(
                     radius: 14,
                     backgroundColor: AppTheme.primary(context).withValues(alpha: 0.15),
-                    child: Icon(Icons.person_rounded, size: 16, color: AppTheme.primary(context)),
+                    child: Icon(Icons.person_rounded,
+                        size: 16, color: AppTheme.textSecondary(context)),
                   ),
                   const SizedBox(width: 10),
                   Expanded(

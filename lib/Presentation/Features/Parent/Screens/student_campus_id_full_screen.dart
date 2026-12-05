@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../../Services/gate_pass_token_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
@@ -54,6 +56,31 @@ class StudentCampusIdFullScreen extends StatefulWidget {
 
 class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
   bool _showBack = false;
+  SignedGatePass? _signedPass;
+  String? _signedChildId;
+  bool _isSigningPass = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _refreshGatePass(widget.child);
+  }
+
+  Future<void> _refreshGatePass(ChildProfile child) async {
+    if (_isSigningPass) return;
+    setState(() => _isSigningPass = true);
+    try {
+      final pass = await GatePassTokenService.buildSignedPass(child);
+      if (!mounted) return;
+      setState(() {
+        _signedPass = pass;
+        _signedChildId = child.id;
+        _isSigningPass = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _isSigningPass = false);
+    }
+  }
 
   Future<void> _callMentor(String phone) async {
     HapticFeedback.lightImpact();
@@ -87,6 +114,11 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
             orElse: () => widget.child,
           )
         : widget.child;
+    if (_signedChildId != null && _signedChildId != child.id && !_isSigningPass) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _refreshGatePass(child);
+      });
+    }
 
     return Scaffold(
       backgroundColor: AppTheme.bg(context),
@@ -134,7 +166,11 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
             child: OutlinedButton.icon(
               onPressed: () {
                 HapticFeedback.lightImpact();
-                setState(() => _showBack = !_showBack);
+                final nextBack = !_showBack;
+                setState(() => _showBack = nextBack);
+                if (nextBack) {
+                  _refreshGatePass(child);
+                }
               },
               icon: Icon(
                 Icons.flip_camera_android_rounded,
@@ -455,7 +491,7 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
 
           const SizedBox(height: 16),
 
-          // Real High-Contrast Turnstile QR Code
+          // Campus Security Gate Scanner Compatible QR Code
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
@@ -470,39 +506,123 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
                 ),
               ],
             ),
-            child: QrImageView(
-              data:
-                  'INTELLIATTEND:ID=${child.id};ROLL=${child.rollNumber};NAME=${child.name};EXP=2027',
-              version: QrVersions.auto,
-              size: 190,
-              backgroundColor: Colors.white,
-            ),
+            child: (_signedPass == null || _signedChildId != child.id)
+                ? SizedBox(
+                    width: 190,
+                    height: 190,
+                    child: Center(
+                      child: _isSigningPass
+                          ? const CircularProgressIndicator(
+                              color: Color(0xFF2DD4BF),
+                              strokeWidth: 2.5,
+                            )
+                          : Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.qr_code_2_rounded,
+                                  size: 40,
+                                  color: Color(0xFF64748B),
+                                ),
+                                const SizedBox(height: 8),
+                                const Text(
+                                  'Gate pass unavailable offline',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: Color(0xFF475569),
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                TextButton.icon(
+                                  onPressed: () => _refreshGatePass(child),
+                                  icon: const Icon(Icons.refresh_rounded,
+                                      size: 15),
+                                  label: const Text('Retry'),
+                                ),
+                              ],
+                            ),
+                    ),
+                  )
+                : QrImageView(
+                    data: _signedPass!.payloadJson,
+                    version: QrVersions.auto,
+                    size: 190,
+                    backgroundColor: Colors.white,
+                  ),
           ),
 
           const SizedBox(height: 12),
 
           Text(
-            'Scan at Campus RFID Turnstiles & Library',
+            'Scan at Campus Security Gate for Entry & Exit',
+            textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 11.5,
               fontWeight: FontWeight.w600,
               color: AppTheme.textSecondary(context),
             ),
           ),
+          if (_signedPass != null && _signedChildId == child.id) ...[
+            const SizedBox(height: 6),
+            GestureDetector(
+              onTap: _isSigningPass ? null : () => _refreshGatePass(child),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2DD4BF).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.verified_outlined,
+                        size: 13, color: Color(0xFF14B8A6)),
+                    const SizedBox(width: 5),
+                    Text(
+                      '${_signedPass!.isServerIssued ? 'Verified Pass' : 'Offline Pass'} • Valid until ${DateFormat('dd MMM, hh:mm a').format(_signedPass!.expiresAt.toLocal())}',
+                      style: const TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF0F766E),
+                      ),
+                    ),
+                    const SizedBox(width: 5),
+                    const Icon(Icons.refresh_rounded,
+                        size: 13, color: Color(0xFF14B8A6)),
+                  ],
+                ),
+              ),
+            ),
+          ],
 
           const SizedBox(height: 18),
           const Divider(height: 1),
           const SizedBox(height: 14),
 
-          // Terms & Safety
-          _buildBackInfoRow(Icons.security_rounded, 'RFID Verified',
-              'Valid for Smart Attendance and Bus Transit', context),
-          const SizedBox(height: 8),
-          _buildBackInfoRow(Icons.emergency_rounded, 'Emergency Contact',
-              'Campus Security Desk: +91 80 2345 6700', context),
-          const SizedBox(height: 8),
-          _buildBackInfoRow(Icons.policy_rounded, 'Property Of School',
-              'Must be surrendered upon completion of academic session', context),
+          // Clear Gate Pass Info Rows
+          _buildBackInfoRow(
+            Icons.verified_user_rounded,
+            'Security Gate Verified',
+            'Cryptographically signed • 24h rotating campus pass',
+            context,
+          ),
+          const SizedBox(height: 10),
+          _buildBackInfoRow(
+            Icons.support_agent_rounded,
+            'Campus Security Desk',
+            '24/7 Gate & Safety Helpline: +91 80 2345 6700',
+            context,
+          ),
+          const SizedBox(height: 10),
+          _buildBackInfoRow(
+            Icons.badge_rounded,
+            'Official Digital Pass',
+            'Personal & non-transferable • Valid for ${child.academicYear}',
+            context,
+          ),
         ],
       ),
     );

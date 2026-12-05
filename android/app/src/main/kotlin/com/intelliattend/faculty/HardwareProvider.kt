@@ -3,10 +3,12 @@ package com.intelliattend.faculty
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Debug
 import android.provider.Settings
 import android.util.DisplayMetrics
 import android.view.WindowManager
@@ -113,7 +115,33 @@ class HardwareProvider(private val context: Context) {
     }
 
     fun isDeviceRooted(): Boolean {
-        return RootBeer(context).isRooted
+        if (RootBeer(context).isRooted) return true
+        if (Build.TAGS?.contains("test-keys") == true) return true
+
+        val isDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        if (!isDebuggable) {
+            if (Debug.isDebuggerConnected() || Debug.waitingForDebugger()) {
+                return true
+            }
+            if (hasInstrumentationArtifacts()) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun hasInstrumentationArtifacts(): Boolean {
+        val suspiciousTokens = listOf("frida", "xposed", "lsposed", "substrate")
+        return try {
+            java.io.File("/proc/self/maps").useLines { lines ->
+                lines.any { line ->
+                    val lower = line.lowercase()
+                    suspiciousTokens.any { token -> lower.contains(token) }
+                }
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     suspend fun getDeviceFingerprint(): String {

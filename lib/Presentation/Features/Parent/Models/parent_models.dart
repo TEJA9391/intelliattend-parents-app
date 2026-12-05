@@ -58,6 +58,53 @@ class ChildProfile {
 
   String get department => program;
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'roll_number': rollNumber,
+        'program': program,
+        'semester': semester,
+        'avatar_url': avatarUrl,
+        'blood_group': bloodGroup,
+        'mentor_name': mentorName,
+        'mentor_phone': mentorPhone,
+        'overall_attendance': overallAttendance,
+        'academic_year': academicYear,
+      };
+
+  factory ChildProfile.fromJson(Map<String, dynamic> json) {
+    String str(String a, [String? b]) =>
+        (json[a] ?? (b != null ? json[b] : null) ?? '').toString().trim();
+    final mentorMap = json['mentor'] is Map
+        ? Map<String, dynamic>.from(json['mentor'] as Map)
+        : null;
+    final attRaw = json['overall_attendance'] ?? json['overallAttendance'];
+    final att = attRaw is num
+        ? attRaw.toDouble()
+        : (double.tryParse(attRaw?.toString() ?? '') ?? 0.0);
+    final className = str('program', 'class_name');
+    final sectionVal = str('semester', 'section');
+    return ChildProfile(
+      id: str('id', 'student_id'),
+      name: str('name', 'full_name'),
+      rollNumber: str('roll_number', 'rollNumber'),
+      program: className,
+      semester: sectionVal,
+      avatarUrl: str('avatar_url', 'avatarUrl'),
+      bloodGroup: str('blood_group', 'bloodGroup'),
+      mentorName: (mentorMap?['name'] ?? str('mentor_name', 'mentorName'))
+          .toString()
+          .trim(),
+      mentorPhone: (mentorMap?['phone'] ?? str('mentor_phone', 'mentorPhone'))
+          .toString()
+          .trim(),
+      overallAttendance: att,
+      academicYear: str('academic_year', 'academicYear').isNotEmpty
+          ? str('academic_year', 'academicYear')
+          : '2026 - 2027',
+    );
+  }
+
   Color get attendanceColor {
     if (overallAttendance >= 75.0) {
       return const Color(0xFF2DD4BF); // Teal Green
@@ -250,6 +297,46 @@ class PeriodAttendance {
     this.timeMarked,
   });
 
+  factory PeriodAttendance.fromJson(Map<String, dynamic> json) {
+    final rawStatus =
+        (json['status'] ?? 'upcoming').toString().trim().toLowerCase();
+    final status = switch (rawStatus) {
+      'present' => PeriodStatus.present,
+      'absent' => PeriodStatus.absent,
+      'late' => PeriodStatus.late,
+      'cancelled' => PeriodStatus.cancelled,
+      _ => PeriodStatus.upcoming,
+    };
+    final explicitTimeMarked =
+        (json['time_marked'] ?? json['timeMarked'])?.toString();
+    final checkInTime = json['check_in_time']?.toString().trim() ?? '';
+    final checkInMethod = json['check_in_method']?.toString().trim() ?? '';
+    final derivedTimeMarked = (explicitTimeMarked != null &&
+            explicitTimeMarked.trim().isNotEmpty)
+        ? explicitTimeMarked
+        : (checkInTime.isNotEmpty
+            ? (checkInMethod.isNotEmpty
+                ? '$checkInTime via $checkInMethod'
+                : checkInTime)
+            : null);
+
+    return PeriodAttendance(
+      periodNumber:
+          (json['period_number'] ?? json['periodNumber'] ?? '').toString(),
+      subjectName:
+          (json['subject_name'] ?? json['subjectName'] ?? '').toString(),
+      subjectCode:
+          (json['subject_code'] ?? json['subjectCode'] ?? '').toString(),
+      startTime: (json['start_time'] ?? json['startTime'] ?? '').toString(),
+      endTime: (json['end_time'] ?? json['endTime'] ?? '').toString(),
+      room: (json['room'] ?? json['room_id'] ?? '').toString(),
+      facultyName:
+          (json['faculty_name'] ?? json['facultyName'] ?? '').toString(),
+      status: status,
+      timeMarked: derivedTimeMarked,
+    );
+  }
+
   Color get statusColor {
     switch (status) {
       case PeriodStatus.present:
@@ -312,6 +399,24 @@ class SubjectAttendance {
     required this.totalClasses,
   });
 
+  factory SubjectAttendance.fromJson(Map<String, dynamic> json) {
+    int parseInt(dynamic v) => v is num ? v.toInt() : (int.tryParse('$v') ?? 0);
+    return SubjectAttendance(
+      subjectName: (json['subject_name'] ??
+              json['subjectName'] ??
+              json['course_code'] ??
+              '')
+          .toString(),
+      code: (json['code'] ?? json['course_code'] ?? '').toString(),
+      facultyName:
+          (json['faculty_name'] ?? json['facultyName'] ?? '').toString(),
+      attendedClasses: parseInt(
+          json['attended_classes'] ?? json['attended_sessions'] ?? 0),
+      totalClasses:
+          parseInt(json['total_classes'] ?? json['total_sessions'] ?? 0),
+    );
+  }
+
   double get percentage =>
       totalClasses > 0 ? (attendedClasses / totalClasses) * 100 : 0.0;
 
@@ -365,6 +470,33 @@ class LeaveRequest {
     this.reviewRemarks,
   });
 
+  factory LeaveRequest.fromJson(
+      Map<String, dynamic> json, String fallbackChildId) {
+    final rawStatus =
+        (json['status'] ?? 'pending').toString().trim().toLowerCase();
+    final status = switch (rawStatus) {
+      'approved' => LeaveStatus.approved,
+      'rejected' => LeaveStatus.rejected,
+      _ => LeaveStatus.pending,
+    };
+    DateTime parseDt(dynamic v) =>
+        DateTime.tryParse(v?.toString() ?? '') ?? DateTime.now();
+    return LeaveRequest(
+      id: (json['id'] ?? '').toString(),
+      childId: (json['child_id'] ?? json['childId'] ?? fallbackChildId)
+          .toString(),
+      leaveType: (json['leave_type'] ?? json['leaveType'] ?? 'Leave').toString(),
+      startDate: parseDt(json['start_date'] ?? json['from_date']),
+      endDate: parseDt(json['end_date'] ?? json['to_date']),
+      reason: (json['reason'] ?? '').toString(),
+      status: status,
+      appliedAt: parseDt(json['applied_at'] ?? json['created_at']),
+      approvedBy: (json['approved_by'] ?? json['reviewer_name'])?.toString(),
+      reviewRemarks:
+          (json['review_remarks'] ?? json['review_comment'])?.toString(),
+    );
+  }
+
   Color get statusColor {
     switch (status) {
       case LeaveStatus.pending:
@@ -412,6 +544,35 @@ class CampusNotice {
     required this.publishedBy,
   });
 
+  factory CampusNotice.fromJson(Map<String, dynamic> json) {
+    final rawCat =
+        (json['category'] ?? 'academic').toString().trim().toLowerCase();
+    final cat = switch (rawCat) {
+      'exam' => NoticeCategory.exam,
+      'holiday' => NoticeCategory.holiday,
+      'event' => NoticeCategory.event,
+      'emergency' => NoticeCategory.emergency,
+      _ => NoticeCategory.academic,
+    };
+    return CampusNotice(
+      id: (json['id'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      summary: (json['summary'] ?? json['body'] ?? '').toString(),
+      fullContent:
+          (json['full_content'] ?? json['fullContent'] ?? json['body'] ?? '')
+              .toString(),
+      publishedDate: DateTime.tryParse(
+              (json['published_date'] ?? json['created_at'] ?? '').toString()) ??
+          DateTime.now(),
+      category: cat,
+      isUrgent: json['is_urgent'] == true || json['isUrgent'] == true,
+      publishedBy: (json['published_by'] ??
+              json['publishedBy'] ??
+              'School Administration')
+          .toString(),
+    );
+  }
+
   Color get categoryColor {
     switch (category) {
       case NoticeCategory.academic:
@@ -451,6 +612,20 @@ class FacultyMentor {
     required this.availableHours,
     this.avatarUrl,
   });
+
+  factory FacultyMentor.fromJson(Map<String, dynamic> json) {
+    return FacultyMentor(
+      id: (json['id'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+      designation: (json['designation'] ?? json['role'] ?? 'Faculty Mentor').toString(),
+      department: (json['department'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
+      phone: (json['phone'] ?? '').toString(),
+      officeRoom: (json['office_room'] ?? json['officeRoom'] ?? '').toString(),
+      availableHours: (json['available_hours'] ?? json['availableHours'] ?? '').toString(),
+      avatarUrl: json['avatar_url']?.toString(),
+    );
+  }
 }
 
 /// Represents the destination of the bus transit (Morning to school or evening to home)
@@ -530,6 +705,7 @@ class StudentBusTransit {
   final double destLng;
   final DateTime? reachedAt;
   final DateTime? deboardedAt;
+  final bool isServerStream;
 
   const StudentBusTransit({
     required this.childId,
@@ -558,7 +734,73 @@ class StudentBusTransit {
     this.destLng = 77.6602,
     this.reachedAt,
     this.deboardedAt,
+    this.isServerStream = false,
   });
+
+  factory StudentBusTransit.fromJson(
+      String childId, Map<String, dynamic> json) {
+    double dbl(dynamic v, double fallback) =>
+        v is num ? v.toDouble() : (double.tryParse('$v') ?? fallback);
+    int integer(dynamic v, int fallback) =>
+        v is num ? v.toInt() : (int.tryParse('$v') ?? fallback);
+    final rawStops = json['stops'] is List ? (json['stops'] as List) : const [];
+    final stops = rawStops
+        .whereType<Map>()
+        .map((s) => StudentTransitStop(
+              stopId: (s['stop_id'] ?? s['id'] ?? '').toString(),
+              name: (s['name'] ?? '').toString(),
+              scheduledTime: (s['scheduled_time'] ?? '').toString(),
+              isCompleted: s['is_completed'] == true,
+              isNext: s['is_next'] == true,
+              progressFraction: dbl(s['progress_fraction'], 0.0),
+            ))
+        .toList();
+    final rawStage = (json['stage'] ?? 'in_transit').toString().toLowerCase();
+    final stage = switch (rawStage) {
+      'boarded' => TransitStage.boarded,
+      'approaching_campus' || 'approaching' => TransitStage.approachingCampus,
+      'dropped_at_campus' => TransitStage.droppedAtCampus,
+      'reached_school' => TransitStage.reachedSchool,
+      'reached_home' => TransitStage.reachedHome,
+      _ => TransitStage.inTransit,
+    };
+    final destType =
+        (json['destination_type'] ?? 'school').toString().toLowerCase() ==
+                'home'
+            ? TransitDestinationType.home
+            : TransitDestinationType.school;
+
+    return StudentBusTransit(
+      childId: (json['child_id'] ?? childId).toString(),
+      isOnBus: json['is_on_bus'] == true,
+      busNumber: (json['bus_number'] ?? '').toString(),
+      vehiclePlate: (json['vehicle_plate'] ?? '').toString(),
+      routeName: (json['route_name'] ?? '').toString(),
+      driverName: (json['driver_name'] ?? '').toString(),
+      driverPhone: (json['driver_phone'] ?? '').toString(),
+      driverRating: (json['driver_rating'] ?? '4.9').toString(),
+      driverExperience: (json['driver_experience'] ?? '8 Yrs Exp').toString(),
+      rfidCardNumber: (json['rfid_card_number'] ?? '').toString(),
+      boardedAt: DateTime.tryParse((json['boarded_at'] ?? '').toString()) ??
+          DateTime.now(),
+      pickupLocation: (json['pickup_location'] ?? '').toString(),
+      destinationCampus: (json['destination_campus'] ?? '').toString(),
+      estimatedMinutes: integer(json['estimated_minutes'], 0),
+      remainingKm: dbl(json['remaining_km'], 0.0),
+      currentSpeed: dbl(json['current_speed'], 0.0),
+      progressFraction: dbl(json['progress_fraction'], 0.0),
+      stops: stops,
+      stage: stage,
+      destinationType: destType,
+      currentLat: dbl(json['current_lat'], 12.8912),
+      currentLng: dbl(json['current_lng'], 77.6495),
+      destLat: dbl(json['dest_lat'], 12.8452),
+      destLng: dbl(json['dest_lng'], 77.6602),
+      reachedAt: DateTime.tryParse((json['reached_at'] ?? '').toString()),
+      deboardedAt: DateTime.tryParse((json['deboarded_at'] ?? '').toString()),
+      isServerStream: true,
+    );
+  }
 
   bool get isReached =>
       progressFraction >= 0.98 ||
@@ -599,6 +841,9 @@ class StudentBusTransit {
   }
 
   (double, double) get liveBusPosition {
+    if (isServerStream && currentLat != 0.0 && currentLng != 0.0) {
+      return (currentLat, currentLng);
+    }
     final points = routePoints;
     if (points.isEmpty) return (currentLat, currentLng);
     if (progressFraction <= 0.0) return (points.first[0], points.first[1]);
@@ -663,6 +908,7 @@ class StudentBusTransit {
       destLng: destLng ?? this.destLng,
       reachedAt: reachedAt ?? this.reachedAt,
       deboardedAt: deboardedAt ?? this.deboardedAt,
+      isServerStream: isServerStream,
     );
   }
 
@@ -743,6 +989,59 @@ class ParentNotificationMessage {
     this.isStarred = false,
   });
 
+  factory ParentNotificationMessage.fromJson(Map<String, dynamic> json) {
+    final extra = json['data'] is Map
+        ? Map<String, dynamic>.from(json['data'] as Map)
+        : const <String, dynamic>{};
+    T? pick<T>(String k1, [String? k2]) =>
+        (json[k1] ?? (k2 != null ? json[k2] : null) ?? extra[k1] ?? (k2 != null ? extra[k2] : null))
+            as T?;
+
+    final rawPriority =
+        (pick('priority') ?? 'info').toString().trim().toLowerCase();
+    final priority = switch (rawPriority) {
+      'urgent' || 'high' || 'critical' => NotificationPriority.urgent,
+      'important' || 'medium' || 'warning' => NotificationPriority.important,
+      _ => NotificationPriority.info,
+    };
+
+    final rawSenderType =
+        (pick('sender_type', 'senderType') ?? 'authority')
+            .toString()
+            .trim()
+            .toLowerCase();
+    final senderType = rawSenderType == 'faculty'
+        ? NotificationSenderType.faculty
+        : NotificationSenderType.authority;
+
+    return ParentNotificationMessage(
+      id: (json['id'] ?? json['notification_id'] ?? '').toString(),
+      title: (json['title'] ?? '').toString(),
+      message: (json['message'] ?? json['body'] ?? '').toString(),
+      senderName:
+          (pick('sender_name', 'senderName') ?? 'School Administration')
+              .toString(),
+      senderRole:
+          (pick('sender_role', 'senderRole') ?? 'Official Notice').toString(),
+      senderDepartment: pick('sender_department', 'senderDepartment')?.toString(),
+      senderPhone: pick('sender_phone', 'senderPhone')?.toString(),
+      senderEmail: pick('sender_email', 'senderEmail')?.toString(),
+      senderType: senderType,
+      childId: pick('child_id', 'childId')?.toString(),
+      childName: pick('child_name', 'childName')?.toString(),
+      timestamp: DateTime.tryParse(
+              (json['timestamp'] ?? json['created_at'] ?? '').toString()) ??
+          DateTime.now(),
+      priority: priority,
+      actionLabel: pick('action_label', 'actionLabel')?.toString(),
+      actionRoute: pick('action_route', 'actionRoute')?.toString(),
+      isRead: json['is_read'] == true || json['read'] == true,
+      isArchived:
+          json['is_archived'] == true || json['dismissed'] == true,
+      isStarred: json['is_starred'] == true,
+    );
+  }
+
   ParentNotificationMessage copyWith({
     String? id,
     String? title,
@@ -805,6 +1104,138 @@ class ParentNotificationMessage {
       case NotificationPriority.info:
         return 'Notice';
     }
+  }
+}
+
+/// Evaluation data for one subject's Term report card.
+class SubjectReportData {
+  final String name;
+  final String code;
+  final String grade;
+  final int totalMarks;
+  final int maxMarks;
+  final String summaryDetails;
+  final Color accentColor;
+  final String componentLabel;
+  final int componentScored;
+  final int componentMax;
+  final String examLabel;
+  final int examScored;
+  final int examMax;
+  final int classAverage;
+  final int classHighest;
+  final List<({String topic, String score, String grade})> unitBreakdown;
+
+  const SubjectReportData({
+    required this.name,
+    required this.code,
+    required this.grade,
+    required this.totalMarks,
+    this.maxMarks = 100,
+    required this.summaryDetails,
+    required this.accentColor,
+    required this.componentLabel,
+    required this.componentScored,
+    required this.componentMax,
+    required this.examLabel,
+    required this.examScored,
+    required this.examMax,
+    required this.classAverage,
+    required this.classHighest,
+    required this.unitBreakdown,
+  });
+
+  double get percentage => maxMarks > 0 ? (totalMarks / maxMarks) * 100 : 0.0;
+
+  /// Below 35% uses red; 35% and above uses green.
+  Color get markColor =>
+      percentage < 35.0 ? const Color(0xFFEF4444) : const Color(0xFF10B981);
+
+  factory SubjectReportData.fromJson(Map<String, dynamic> json) {
+    int parseInt(dynamic v, [int fallback = 0]) =>
+        v is num ? v.toInt() : (int.tryParse('$v') ?? fallback);
+    Color parseColor(dynamic v) {
+      final raw = v?.toString().trim() ?? '';
+      if (raw.startsWith('#') && raw.length == 7) {
+        final parsed = int.tryParse(raw.substring(1), radix: 16);
+        if (parsed != null) return Color(0xFF000000 | parsed);
+      }
+      return const Color(0xFF2DD4BF);
+    }
+
+    final rawUnits = json['unit_breakdown'] is List
+        ? (json['unit_breakdown'] as List)
+        : const [];
+    final units = rawUnits
+        .whereType<Map>()
+        .map((u) => (
+              topic: (u['topic'] ?? '').toString(),
+              score: (u['score'] ?? '').toString(),
+              grade: (u['grade'] ?? '').toString(),
+            ))
+        .toList();
+
+    return SubjectReportData(
+      name: (json['name'] ?? '').toString(),
+      code: (json['code'] ?? '').toString(),
+      grade: (json['grade'] ?? 'A1').toString(),
+      totalMarks: parseInt(json['total_marks']),
+      maxMarks: parseInt(json['max_marks'], 100),
+      summaryDetails: (json['summary_details'] ?? '').toString(),
+      accentColor: parseColor(json['accent_color']),
+      componentLabel: (json['component_label'] ?? 'Internal / Lab').toString(),
+      componentScored: parseInt(json['component_scored']),
+      componentMax: parseInt(json['component_max'], 20),
+      examLabel: (json['exam_label'] ?? 'Theory / Exam').toString(),
+      examScored: parseInt(json['exam_scored']),
+      examMax: parseInt(json['exam_max'], 80),
+      classAverage: parseInt(json['class_average']),
+      classHighest: parseInt(json['class_highest'], 100),
+      unitBreakdown: units,
+    );
+  }
+}
+
+/// Term-level report card summary fetched from `/api/v1/parent/students/{id}/report-cards`.
+class ParentReportCard {
+  final String termLabel;
+  final double overallPercentage;
+  final String overallGrade;
+  final String classRank;
+  final double attendancePercentage;
+  final String nextExamDate;
+  final List<SubjectReportData> subjects;
+
+  const ParentReportCard({
+    required this.termLabel,
+    required this.overallPercentage,
+    required this.overallGrade,
+    required this.classRank,
+    required this.attendancePercentage,
+    required this.nextExamDate,
+    required this.subjects,
+  });
+
+  factory ParentReportCard.fromJson(Map<String, dynamic> json) {
+    double parseDouble(dynamic v, [double fallback = 0.0]) =>
+        v is num ? v.toDouble() : (double.tryParse('$v') ?? fallback);
+    final rawSubjects =
+        json['subjects'] is List ? (json['subjects'] as List) : const [];
+    final parsedSubjects = rawSubjects
+        .whereType<Map>()
+        .map((s) => SubjectReportData.fromJson(Map<String, dynamic>.from(s)))
+        .where((s) => s.name.isNotEmpty)
+        .toList();
+
+    return ParentReportCard(
+      termLabel: (json['term_label'] ?? 'Term 1 Assessment').toString(),
+      overallPercentage: parseDouble(json['overall_percentage']),
+      overallGrade: (json['overall_grade'] ?? 'A1').toString(),
+      classRank: (json['class_rank'] ?? '—').toString(),
+      attendancePercentage: parseDouble(json['attendance_percentage']),
+      nextExamDate: (json['next_exam_date'] ?? 'TBA').toString(),
+      subjects: parsedSubjects,
+    );
   }
 }
 

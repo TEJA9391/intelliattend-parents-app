@@ -218,6 +218,7 @@ class PermissionService {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text('$label permission is required$suffix.'),
+        duration: const Duration(seconds: 3),
       ),
     );
     return false;

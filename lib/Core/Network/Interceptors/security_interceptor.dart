@@ -17,10 +17,11 @@ class SecurityInterceptor extends Interceptor {
       options.headers['X-Device-Model'] = deviceData.model;
       options.headers['X-App-Version'] = deviceData.appVersion;
 
-      debugPrint('📱 SECURITY: Device Identity Attached');
-      debugPrint('X-Device-ID: ${deviceData.deviceId}');
+      if (kDebugMode) {
+        debugPrint('[Security] Device headers attached');
+      }
     } catch (e) {
-      debugPrint('SecurityInterceptor Error: $e');
+      if (kDebugMode) debugPrint('SecurityInterceptor Error: $e');
     }
 
     return handler.next(options);

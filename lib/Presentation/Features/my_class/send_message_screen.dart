@@ -7,6 +7,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:intl/intl.dart';
 
+import 'package:intelli_attend_faculty/Services/persistence_service.dart';
 import 'package:intelli_attend_faculty/Theme/app_theme.dart';
 
 class SendMessageScreen extends StatefulWidget {
@@ -87,7 +88,7 @@ class _SendMessageScreenState extends State<SendMessageScreen>
   }
 
   Future<void> _initHive() async {
-    _chatBox = await Hive.openBox('chat_messages');
+    _chatBox = await PersistenceService.openSecureBox('chat_messages');
     final stored = _chatBox.get('messages_$_id');
     if (stored != null && stored is List) {
       for (final entry in stored) {

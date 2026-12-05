@@ -1,12 +1,16 @@
 package com.intelliattend.faculty
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -17,12 +21,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancel
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.intelliattend.faculty/hardware"
     private val DEEPLINK_CHANNEL = "com.intelliattend.parent/deeplink"
+    private val SECURITY_CHANNEL = "com.intelliattend.parent/security"
     private lateinit var hardwareProvider: HardwareProvider
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var deeplinkChannel: MethodChannel? = null
@@ -30,6 +36,18 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Block screenshots, screen recording and the app-switcher thumbnail.
+        // The app renders child photos, health records, ID cards and live bus
+        // locations; none of that belongs in the recents snapshot.
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_SECURE,
+            WindowManager.LayoutParams.FLAG_SECURE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
+
         pendingInitialLink = intent?.dataString
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
@@ -69,6 +87,29 @@ class MainActivity : FlutterFragmentActivity() {
                 } else {
                     result.notImplemented()
                 }
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SECURITY_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "verifyApkSignature" -> {
+                    val path = call.argument<String>("path")
+                    if (path.isNullOrBlank()) {
+                        result.error("INVALID_ARGUMENT", "APK path is required", null)
+                    } else {
+                        try {
+                            result.success(verifyApkSignature(path))
+                        } catch (e: Exception) {
+                            result.error("APK_VERIFY_ERROR", e.message, null)
+                        }
+                    }
+                }
+                "isDebugBuild" -> {
+                    result.success(
+                        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                    )
+                }
+                else -> result.notImplemented()
             }
         }
 
@@ -212,25 +253,39 @@ class MainActivity : FlutterFragmentActivity() {
                     scope.launch {
                         try {
                             val challenge = call.argument<String>("challenge")
+                            val keyStore = KeyStore.getInstance("AndroidKeyStore")
+                            keyStore.load(null)
+                            keyStore.deleteEntry("intelli_attend_key")
                             val keyPairGenerator = KeyPairGenerator.getInstance(
                                 KeyProperties.KEY_ALGORITHM_EC,
                                 "AndroidKeyStore"
                             )
-                            val spec = KeyGenParameterSpec.Builder(
-                                "intelli_attend_key",
-                                KeyProperties.PURPOSE_SIGN
-                            )
-                                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                                .setDigests(KeyProperties.DIGEST_SHA256)
-                                .setIsStrongBoxBacked(true)
-                                .apply {
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && challenge != null) {
-                                        setAttestationChallenge(challenge.toByteArray())
-                                    }
+                            fun buildSpec(strongBox: Boolean): KeyGenParameterSpec {
+                                val builder = KeyGenParameterSpec.Builder(
+                                    "intelli_attend_key",
+                                    KeyProperties.PURPOSE_SIGN
+                                )
+                                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                                    .setDigests(KeyProperties.DIGEST_SHA256)
+
+                                if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    builder.setIsStrongBoxBacked(true)
                                 }
-                                .build()
-                            keyPairGenerator.initialize(spec)
-                            keyPairGenerator.generateKeyPair()
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && challenge != null) {
+                                    builder.setAttestationChallenge(challenge.toByteArray())
+                                }
+                                return builder.build()
+                            }
+
+                            // Prefer StrongBox, but do not disable enrollment on
+                            // devices that only expose TEE-backed keys.
+                            try {
+                                keyPairGenerator.initialize(buildSpec(true))
+                                keyPairGenerator.generateKeyPair()
+                            } catch (strongBoxError: Exception) {
+                                keyPairGenerator.initialize(buildSpec(false))
+                                keyPairGenerator.generateKeyPair()
+                            }
                             result.success(true)
                         } catch (e: Exception) {
                             result.success(false)
@@ -292,10 +347,83 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(false)
                     }
                 }
+                "getAttestationCertChain" -> {
+                    try {
+                        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+                        keyStore.load(null)
+                        val entry = keyStore.getEntry("intelli_attend_key", null)
+                            as? KeyStore.PrivateKeyEntry
+                        val chain = entry?.certificateChain?.map {
+                            Base64.getEncoder().encodeToString(it.encoded)
+                        } ?: emptyList()
+                        result.success(chain)
+                    } catch (e: Exception) {
+                        result.success(emptyList<String>())
+                    }
+                }
                 else -> {
                     result.notImplemented()
                 }
             }
         }
+    }
+
+    /**
+     * Verifies that a downloaded APK:
+     *  - targets this package,
+     *  - is signed by the same certificate(s) as the installed app,
+     *  - and has a higher versionCode (no downgrade).
+     *
+     * Android's installer enforces the signature on update, but this check
+     * happens before the user is prompted and prevents a malicious APK from
+     * being handed to the installer at all.
+     */
+    @Suppress("DEPRECATION")
+    private fun verifyApkSignature(apkPath: String): Boolean {
+        val pm = packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+
+        val archiveInfo = pm.getPackageArchiveInfo(apkPath, flags) ?: return false
+        if (archiveInfo.packageName != packageName) return false
+
+        val installedInfo = pm.getPackageInfo(packageName, flags)
+        val archiveSigners = signersOf(archiveInfo)
+        val installedSigners = signersOf(installedInfo)
+        if (archiveSigners.isEmpty() || installedSigners.isEmpty()) return false
+
+        val installedHashes = installedSigners.map { sha256(it) }.toSet()
+        if (!archiveSigners.all { sha256(it) in installedHashes }) return false
+
+        val archiveVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            archiveInfo.versionCode.toLong()
+        }
+        val installedVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            installedInfo.longVersionCode
+        } else {
+            installedInfo.versionCode.toLong()
+        }
+        return archiveVersion > installedVersion
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signersOf(info: PackageInfo): List<ByteArray> {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners?.map { it.toByteArray() }
+                ?: emptyList()
+        } else {
+            info.signatures?.map { it.toByteArray() } ?: emptyList()
+        }
+    }
+
+    private fun sha256(bytes: ByteArray): String {
+        return MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it) }
     }
 }

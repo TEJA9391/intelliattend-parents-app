@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intelli_attend_faculty/Theme/app_theme.dart';
+import 'package:intelli_attend_faculty/Core/config/app_config.dart';
 import 'package:intelli_attend_faculty/Data/Repositories/auth_repository.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'otp_screen.dart';
@@ -30,8 +31,8 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
   Future<void> _handleInitiate() async {
     String email = _emailController.text.trim().toLowerCase();
     
-    if (email.isEmpty || !email.endsWith('@mrcet.ac.in')) {
-      setState(() => _error = "Please enter your full university email (e.g. fac01@mrcet.ac.in).");
+    if (email.isEmpty || !AppConfig.isEmailAllowed(email)) {
+      setState(() => _error = AppConfig.emailRequirementMessage);
       return;
     }
 
@@ -111,7 +112,7 @@ class _RegistrationScreenState extends State<RegistrationScreen> {
                 readOnly: widget.fromLogin,
                 decoration: InputDecoration(
                   labelText: "University ID",
-                  hintText: "fac01@mrcet.ac.in",
+                  hintText: AppConfig.emailHint,
                   prefixIcon: const Icon(Icons.alternate_email_rounded),
                   filled: widget.fromLogin,
                   fillColor: widget.fromLogin ? AppTheme.accentTeal.withOpacity(0.05) : null,

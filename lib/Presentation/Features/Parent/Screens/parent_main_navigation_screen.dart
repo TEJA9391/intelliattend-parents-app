@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -95,7 +96,6 @@ class _ParentMainNavigationScreenState
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final navColor = isDark ? const Color(0xFF101012) : Colors.white;
 
     final overlayStyle = SystemUiOverlayStyle(
       statusBarColor: Colors.transparent,
@@ -130,6 +130,7 @@ class _ParentMainNavigationScreenState
           },
           child: Scaffold(
             backgroundColor: AppTheme.bg(context),
+            extendBody: true,
             body: IndexedStack(
               index: _currentIndex,
               children: [
@@ -140,14 +141,14 @@ class _ParentMainNavigationScreenState
                 const ParentProfileTab(),
               ],
             ),
-            bottomNavigationBar: _buildBottomNav(context, isDark, navColor),
+            bottomNavigationBar: _buildFloatingPillNav(context, isDark),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildBottomNav(BuildContext context, bool isDark, Color navColor) {
+  Widget _buildFloatingPillNav(BuildContext context, bool isDark) {
     const navItems = [
       _NavItem(icon: Icons.dashboard_rounded, label: 'Home'),
       _NavItem(icon: Icons.school_rounded, label: 'Academics'),
@@ -156,79 +157,100 @@ class _ParentMainNavigationScreenState
       _NavItem(icon: Icons.person_rounded, label: 'Profile'),
     ];
 
-    const activeColor = Color(0xFF2DD4BF);
-    final activeBg = const Color(0xFF2DD4BF).withValues(alpha: 0.16);
+    final activeColor =
+        isDark ? const Color(0xFF2DD4BF) : const Color(0xFF0D9488);
+    final activeBg =
+        const Color(0xFF2DD4BF).withValues(alpha: isDark ? 0.20 : 0.15);
     final inactiveColor =
-        isDark ? const Color(0xFF9E9E9E) : const Color(0xFF71717A);
+        isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+    final pillColor = isDark
+        ? const Color(0xFF141418).withValues(alpha: 0.90)
+        : Colors.white.withValues(alpha: 0.94);
+    final borderColor = isDark
+        ? Colors.white.withValues(alpha: 0.10)
+        : const Color(0xFFE2E8F0).withValues(alpha: 0.95);
+    final bottomInset = MediaQuery.of(context).padding.bottom;
 
-    return Container(
-      decoration: BoxDecoration(
-        color: navColor,
-        border: Border(
-          top: BorderSide(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.06)
-                : const Color(0xFFF1F5F9),
-            width: 1,
-          ),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.05),
-            blurRadius: 16,
-            offset: const Offset(0, -3),
-          ),
-        ],
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        0,
+        16,
+        bottomInset > 0 ? bottomInset + 6 : 14,
       ),
-      child: SafeArea(
-        top: false,
-        bottom: true,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: List.generate(navItems.length, (index) {
-              final isSelected = _currentIndex == index;
-              final item = navItems[index];
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(32),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.10),
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+            ),
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(32),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+              decoration: BoxDecoration(
+                color: pillColor,
+                borderRadius: BorderRadius.circular(32),
+                border: Border.all(color: borderColor, width: 1.1),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: List.generate(navItems.length, (index) {
+                  final isSelected = _currentIndex == index;
+                  final item = navItems[index];
 
-              return InkWell(
-                onTap: () {
-                  HapticFeedback.selectionClick();
-                  _onTabChange(index, 0);
-                },
-                borderRadius: BorderRadius.circular(16),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  decoration: BoxDecoration(
-                    color: isSelected ? activeBg : Colors.transparent,
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        item.icon,
-                        size: 22,
-                        color: isSelected ? activeColor : inactiveColor,
+                  return GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      _onTabChange(index, 0);
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isSelected ? 13 : 11,
+                        vertical: 10,
                       ),
-                      if (isSelected) ...[
-                        const SizedBox(width: 6),
-                        Text(
-                          item.label,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w700,
-                            color: activeColor,
+                      decoration: BoxDecoration(
+                        color: isSelected ? activeBg : Colors.transparent,
+                        borderRadius: BorderRadius.circular(26),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            item.icon,
+                            size: 21,
+                            color: isSelected ? activeColor : inactiveColor,
                           ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              );
-            }),
+                          if (isSelected) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              item.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: activeColor,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ),
           ),
         ),
       ),

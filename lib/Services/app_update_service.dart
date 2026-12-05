@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../Core/Network/api_client.dart';
 import '../Presentation/Widgets/app_snack_bar.dart';
 import '../Theme/app_theme.dart';
+import 'apk_verification_service.dart';
 
 class AppUpdateInfo {
   final String currentVersion;
@@ -252,7 +253,45 @@ class AppUpdateService {
         );
       }
     } catch (e) {
-      debugPrint('[AppUpdate] Backend release check skipped: $e');
+      debugPrint('[AppUpdate] Per-app endpoint skipped: $e');
+    }
+
+    // Fallback to server's POST /api/v2/system/version-check endpoint
+    try {
+      final res = await ApiClient().dio.post(
+        '/api/v2/system/version-check',
+        data: {'current_version': currentVersion},
+      );
+      if (res.statusCode == 200 && res.data is Map) {
+        final data = Map<String, dynamic>.from(res.data as Map);
+        final ver = (data['latest_version'] ?? '').toString().trim();
+        if (ver.isEmpty) return null;
+        final parsed = _parseVersionTag(ver);
+        final build = parsed.build ??
+            (_compareSemver(parsed.version, currentVersion) > 0
+                ? currentBuild + 1
+                : currentBuild);
+        return AppUpdateInfo(
+          currentVersion: currentVersion,
+          latestVersion: parsed.version,
+          currentBuild: currentBuild,
+          latestBuild: build,
+          isMandatory: data['force_update'] == true ||
+              data['action']?.toString() == 'FORCE_UPDATE',
+          releaseTitle: 'IntelliAttend v${parsed.version}',
+          releaseNotes: [
+            if ((data['message'] ?? '').toString().trim().isNotEmpty)
+              data['message'].toString().trim()
+            else
+              'Latest version update available',
+          ],
+          downloadUrl:
+              (data['download_url'] ?? _fallbackReleasesUrl).toString(),
+          apkDownloadUrl: null,
+        );
+      }
+    } catch (e) {
+      debugPrint('[AppUpdate] Backend v2 release check skipped: $e');
     }
     return null;
   }
@@ -292,11 +331,34 @@ class AppUpdateService {
     }
   }
 
+  static bool isTrustedUpdateDownloadUrl(String? rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty) return false;
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.scheme != 'https') return false;
+    final host = uri.host.toLowerCase();
+    return host == 'github.com' ||
+        host.endsWith('.githubusercontent.com') ||
+        host == 'api.intelliattend.app' ||
+        host == 'intelliattend.com' ||
+        host.endsWith('.intelliattend.com');
+  }
+
   /// Automatically downloads the CI/CD APK asset into local cache and triggers
   /// installation prompt once ready.
   static Future<void> startAutoDownload(AppUpdateInfo info) async {
     final apkUrl = info.apkDownloadUrl;
-    if (apkUrl == null || apkUrl.isEmpty || _isDownloading) return;
+    if (!isTrustedUpdateDownloadUrl(apkUrl) || _isDownloading) {
+      if (apkUrl != null &&
+          apkUrl.isNotEmpty &&
+          !isTrustedUpdateDownloadUrl(apkUrl)) {
+        downloadState.value = const AppUpdateDownloadState(
+          status: UpdateDownloadStatus.failed,
+          error: 'Untrusted update download URL rejected.',
+        );
+      }
+      return;
+    }
+    final trustedApkUrl = apkUrl!;
 
     try {
       final dir = await getTemporaryDirectory();
@@ -306,12 +368,19 @@ class AppUpdateService {
       final file = File(savePath);
 
       if (await file.exists() && await file.length() > 1024 * 1024) {
-        downloadState.value = AppUpdateDownloadState(
-          status: UpdateDownloadStatus.readyToInstall,
-          progress: 1.0,
-          filePath: savePath,
-        );
-        return;
+        final alreadyValid =
+            await ApkVerificationService.verifyDownloadedApk(savePath);
+        if (alreadyValid) {
+          downloadState.value = AppUpdateDownloadState(
+            status: UpdateDownloadStatus.readyToInstall,
+            progress: 1.0,
+            filePath: savePath,
+          );
+          return;
+        }
+        try {
+          await file.delete();
+        } catch (_) {}
       }
 
       _isDownloading = true;
@@ -328,7 +397,7 @@ class AppUpdateService {
       ));
 
       await dio.download(
-        apkUrl,
+        trustedApkUrl,
         savePath,
         onReceiveProgress: (received, total) {
           final pct = total > 0 ? (received / total).clamp(0.0, 1.0) : 0.0;
@@ -340,6 +409,23 @@ class AppUpdateService {
           );
         },
       );
+
+      // Do not hand an unverified archive to the system installer. The native
+      // check anchors trust to the currently installed signing certificate.
+      final signatureValid =
+          await ApkVerificationService.verifyDownloadedApk(savePath);
+      if (!signatureValid) {
+        _isDownloading = false;
+        try {
+          await File(savePath).delete();
+        } catch (_) {}
+        downloadState.value = const AppUpdateDownloadState(
+          status: UpdateDownloadStatus.failed,
+          error: 'Update package signature verification failed.',
+        );
+        debugPrint('[AppUpdate] Rejected APK with invalid signature/version');
+        return;
+      }
 
       _isDownloading = false;
       downloadState.value = AppUpdateDownloadState(
@@ -367,6 +453,18 @@ class AppUpdateService {
   static Future<bool> installDownloadedApk([String? filePath]) async {
     final path = filePath ?? downloadState.value.filePath;
     if (path == null || path.isEmpty) return false;
+
+    // Re-check immediately before installation: the file can be replaced in
+    // the cache between download and the user's tap.
+    final valid = await ApkVerificationService.verifyDownloadedApk(path);
+    if (!valid) {
+      downloadState.value = const AppUpdateDownloadState(
+        status: UpdateDownloadStatus.failed,
+        error: 'Update package signature verification failed.',
+      );
+      return false;
+    }
+
     try {
       final result = await OpenFilex.open(
         path,
@@ -381,7 +479,8 @@ class AppUpdateService {
 
   static Future<bool> launchUpdateUrl(String url) async {
     HapticFeedback.mediumImpact();
-    final uri = Uri.parse(url);
+    if (!isTrustedUpdateDownloadUrl(url)) return false;
+    final uri = Uri.parse(url.trim());
     try {
       if (await canLaunchUrl(uri)) {
         return await launchUrl(uri, mode: LaunchMode.externalApplication);

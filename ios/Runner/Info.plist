@@ -5,7 +5,7 @@
 		<key>CFBundleDevelopmentRegion</key>
 		<string>$(DEVELOPMENT_LANGUAGE)</string>
 		<key>CFBundleDisplayName</key>
-		<string>IntelliAttend Watchman</string>
+		<string>IntelliAttend Parent</string>
 		<key>CFBundleExecutable</key>
 		<string>$(EXECUTABLE_NAME)</string>
 		<key>CFBundleIdentifier</key>
@@ -13,7 +13,7 @@
 		<key>CFBundleInfoDictionaryVersion</key>
 		<string>6.0</string>
 		<key>CFBundleName</key>
-		<string>intelli_attend_faculty</string>
+		<string>IntelliAttendParent</string>
 		<key>CFBundlePackageType</key>
 		<string>APPL</string>
 		<key>CFBundleShortVersionString</key>
@@ -57,5 +57,9 @@
 		<string>IntelliAttend Parent uses the microphone for audio/video calls with teachers and sending voice notes in parent-teacher chat.</string>
 		<key>NSPhotoLibraryUsageDescription</key>
 		<string>IntelliAttend Parent accesses photos and media to upload student ID photos, attach files in chat, and save downloaded receipts.</string>
+		<key>NSFaceIDUsageDescription</key>
+		<string>IntelliAttend Parent uses Face ID to unlock the app and protect your child's attendance, health and transport records.</string>
+		<key>ITSAppUsesNonExemptEncryption</key>
+		<false/>
 	</dict>
 </plist>

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -27,14 +28,20 @@ import 'package:intelli_attend_faculty/Services/chat_notification_service.dart';
 import 'package:intelli_attend_faculty/Services/chat_outbox_service.dart';
 import 'package:intelli_attend_faculty/Services/sync_fcm_handler.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Auth/unified_auth_gate.dart';
+import 'package:intelli_attend_faculty/Presentation/Features/Auth/compromised_device_screen.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Messaging/messaging_router.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Messaging/incoming_call_overlay.dart';
-import 'package:intelli_attend_faculty/Presentation/Features/Parent/Screens/parent_main_navigation_screen.dart';
 
 bool isFirebaseInitialized = false;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Never emit application logs in release builds. Debug logs in this app can
+  // contain child IDs, phone numbers, URLs and error payloads.
+  if (kReleaseMode) {
+    debugPrint = (String? message, {int? wrapWidth}) {};
+  }
 
   final appClock = Stopwatch()..start();
   debugPrint('[IntelliAttend-Faculty-Startup] ▶ main() — app clock started');
@@ -226,7 +233,12 @@ class IntelliAttendMaterialApp extends StatelessWidget {
           theme: AppTheme.getTheme(Brightness.light),
           darkTheme: AppTheme.getTheme(Brightness.dark),
           routes: {
-            '/parent': (context) => const ParentMainNavigationScreen(),
+            // Any external/deep-link entry point must pass through the gate.
+            // Never route directly to the dashboard.
+            '/parent': (context) => UnifiedAuthGate(
+                  persistenceFuture: persistenceFuture,
+                  firebaseReady: firebaseReady,
+                ),
             '/login': (context) => UnifiedAuthGate(
                   persistenceFuture: persistenceFuture,
                   firebaseReady: firebaseReady,
@@ -251,15 +263,23 @@ class SecurityOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final security = context.watch<SecurityController>();
+
     return Material(
       color: Colors.black,
       child: Stack(
         fit: StackFit.expand,
         children: [
           RepaintBoundary(
-            child: child ?? const SizedBox.shrink(),
+            child: Visibility(
+              visible: !security.isLocked && !security.isCompromised,
+              maintainState: true,
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           const IncomingCallOverlay(),
+          if (security.isCompromised)
+            CompromisedDeviceScreen(reason: security.violationReason),
         ],
       ),
     );

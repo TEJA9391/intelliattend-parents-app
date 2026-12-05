@@ -95,7 +95,7 @@ class AuthRepository implements IAuthRepository {
         '/api/v1/auth/verify-session',
         data: {
           'token': token,
-          'role': 'faculty',
+          'role': 'parent',
           'device_info': deviceInfo.toJson(),
           if (fcmToken != null) 'fcm_token': fcmToken,
         },

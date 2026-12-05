@@ -7,13 +7,21 @@ import 'package:intelli_attend_faculty/Data/Repositories/auth_repository.dart';
 import 'registration/registration_screen.dart';
 import 'package:intelli_attend_faculty/Services/faculty_service.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intelli_attend_faculty/Core/config/app_config.dart';
 import 'package:intelli_attend_faculty/Core/error/error_handler.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Faculty/dashboard_screen.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 class LoginScreen extends StatefulWidget {
   final String? initialError;
-  const LoginScreen({Key? key, this.initialError}) : super(key: key);
+
+  /// When provided, post-login routing is delegated to the caller (the
+  /// UnifiedAuthGate) instead of the legacy faculty dashboard. The gate is the
+  /// only authority on whether a parent may reach the dashboard.
+  final Future<void> Function()? onAuthenticated;
+
+  const LoginScreen({Key? key, this.initialError, this.onAuthenticated})
+      : super(key: key);
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
@@ -71,8 +79,8 @@ class _LoginScreenState extends State<LoginScreen> {
       setState(() => _authError = "Enter your email first, then tap Forgot Password.");
       return;
     }
-    if (!email.endsWith('@mrcet.ac.in')) {
-      setState(() => _authError = "Enter your full university email (e.g. fac01@mrcet.ac.in).");
+    if (!AppConfig.isEmailAllowed(email)) {
+      setState(() => _authError = AppConfig.emailRequirementMessage);
       return;
     }
     try {
@@ -92,12 +100,12 @@ class _LoginScreenState extends State<LoginScreen> {
     final password = _passwordController.text;
 
     if (email.isEmpty) {
-      setState(() => _authError = "Faculty ID / Email is required.");
+      setState(() => _authError = "Email is required.");
       return;
     }
 
-    if (!email.endsWith('@mrcet.ac.in')) {
-      setState(() => _authError = "Please enter your full university email (e.g. fac01@mrcet.ac.in).");
+    if (!AppConfig.isEmailAllowed(email)) {
+      setState(() => _authError = AppConfig.emailRequirementMessage);
       return;
     }
 
@@ -117,6 +125,20 @@ class _LoginScreenState extends State<LoginScreen> {
 
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('last_login_email', email);
+
+      // The parent auth gate owns post-login routing. It re-runs the
+      // server-backed boot check against the parent endpoint and shows
+      // onboarding/pending states instead of ever trusting a local flag.
+      //
+      // Do not run the faculty decision flow here: its generic
+      // /auth/verify-session call is not the parent contract, and it writes a
+      // "Faculty" profile into this app's state on success.
+      if (widget.onAuthenticated != null) {
+        if (!mounted) return;
+        setState(() => _isLoading = false);
+        await widget.onAuthenticated!();
+        return;
+      }
 
       // ── Auth Decision Tree (matches Student app) ──────────────────────
       // Step 1: POST /auth/status + POST /auth/verify-session
@@ -186,7 +208,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   const SizedBox(height: 32),
 
                   Text(
-                    "IntelliAttend",
+                    "IntelliAttend Parent",
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: GoogleFonts.inter(
@@ -198,7 +220,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    "Smart. Secure. Seamless Faculty Portal.",
+                    "Smart. Secure. Seamless Parent Portal.",
                     textAlign: TextAlign.center,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
@@ -245,10 +267,10 @@ class _LoginScreenState extends State<LoginScreen> {
                     children: [
                       TextField(
                         controller: _emailController,
-                        decoration: const InputDecoration(
-                          labelText: "Faculty ID / Email",
-                          prefixIcon: Icon(Icons.alternate_email_rounded),
-                          hintText: "user@mrcet.ac.in",
+                        decoration: InputDecoration(
+                          labelText: "Parent Email",
+                          prefixIcon: const Icon(Icons.alternate_email_rounded),
+                          hintText: AppConfig.emailHint,
                         ),
                         keyboardType: TextInputType.emailAddress,
                       ),
@@ -293,7 +315,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
                   const SizedBox(height: 48),
                   Text(
-                    "v$_appVersion • SECURE FACULTY SYSTEM",
+                    "v$_appVersion • SECURE PARENT PORTAL",
                     style: theme.textTheme.labelSmall?.copyWith(
                       color: colorScheme.onSurfaceVariant.withOpacity(0.5),
                       letterSpacing: 1.5,

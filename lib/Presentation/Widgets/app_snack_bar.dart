@@ -1,16 +1,20 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 
 /// Centralized SnackBar Utility matching system theme:
 /// - Black Mode (Dark): True pitch black background (#141414), white text, neutral dark border (no violet/blue)
 /// - White Mode (Light): Pure white background (#FFFFFF), dark slate text, subtle light border
-/// - Only shown for critical actions (Exit prompt, Errors like 404/network, and permanent saves)
+/// - Every SnackBar automatically dismisses after 3 seconds.
 class AppSnackBar {
+  static const Duration _defaultDuration = Duration(seconds: 3);
+  static Timer? _dismissTimer;
+
   /// Error SnackBar (404, network failure, server errors, validation failures)
   static void showError(
     BuildContext context,
     String message, {
     IconData icon = Icons.error_outline_rounded,
-    Duration duration = const Duration(seconds: 3),
+    Duration duration = _defaultDuration,
     SnackBarAction? action,
   }) {
     _show(
@@ -30,7 +34,7 @@ class AppSnackBar {
       message: 'Press back again to exit IntelliAttend',
       icon: Icons.exit_to_app_rounded,
       iconColor: const Color(0xFF94A3B8),
-      duration: const Duration(seconds: 2),
+      duration: _defaultDuration,
     );
   }
 
@@ -39,7 +43,7 @@ class AppSnackBar {
     BuildContext context,
     String message, {
     IconData icon = Icons.check_circle_rounded,
-    Duration duration = const Duration(seconds: 2),
+    Duration duration = _defaultDuration,
     SnackBarAction? action,
   }) {
     _show(
@@ -57,7 +61,7 @@ class AppSnackBar {
     BuildContext context,
     String message, {
     IconData icon = Icons.info_outline_rounded,
-    Duration duration = const Duration(seconds: 2),
+    Duration duration = _defaultDuration,
     SnackBarAction? action,
   }) {
     _show(
@@ -75,7 +79,7 @@ class AppSnackBar {
     BuildContext context,
     String message, {
     IconData icon = Icons.warning_amber_rounded,
-    Duration duration = const Duration(seconds: 3),
+    Duration duration = _defaultDuration,
     SnackBarAction? action,
   }) {
     _show(
@@ -105,8 +109,10 @@ class AppSnackBar {
     final iconBgColor = isDark ? const Color(0xFF222222) : const Color(0xFFF1F5F9);
 
     final messenger = ScaffoldMessenger.of(context);
+    _dismissTimer?.cancel();
     messenger.hideCurrentSnackBar();
 
+    const effectiveDuration = _defaultDuration;
     messenger.showSnackBar(
       SnackBar(
         content: Row(
@@ -147,9 +153,14 @@ class AppSnackBar {
             width: 1.2,
           ),
         ),
-        duration: duration,
+        duration: effectiveDuration,
         action: action,
       ),
     );
+    _dismissTimer = Timer(effectiveDuration, () {
+      try {
+        messenger.hideCurrentSnackBar();
+      } catch (_) {}
+    });
   }
 }

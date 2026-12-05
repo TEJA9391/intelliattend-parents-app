@@ -44,6 +44,54 @@ class ParentProfileTab extends StatelessWidget {
             color: AppTheme.text(context),
           ),
         ),
+        actions: [
+          if (controller.allChildren.length > 1)
+            Padding(
+              padding: const EdgeInsets.only(right: 14),
+              child: Center(
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      _showChildVisibilitySheet(context, controller);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppTheme.card(context),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: AppTheme.border(context)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${controller.children.length}/${controller.allChildren.length}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: AppTheme.text(context),
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 20,
+                            color: Color(0xFF2DD4BF),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 100),
@@ -346,6 +394,7 @@ class ParentProfileTab extends StatelessWidget {
                         onChanged: (val) {
                           HapticFeedback.lightImpact();
                           ThemeController.toggle();
+                          controller.syncPreferences();
                         },
                       ),
                     ],
@@ -437,30 +486,15 @@ class ParentProfileTab extends StatelessWidget {
 
                 // 4. Campus Support Contacts
                 _buildSectionHeader(context, 'Campus Support Contacts'),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: _buildEmergencyItem(
-                    context,
-                    title: 'Academic Office Helpdesk',
-                    phone: '+91 80 2345 6789',
+                for (final contact in controller.supportContacts)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: _buildEmergencyItem(
+                      context,
+                      title: contact['title'] ?? '',
+                      phone: contact['phone'] ?? '',
+                    ),
                   ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: _buildEmergencyItem(
-                    context,
-                    title: 'Student Health Centre',
-                    phone: '+91 80 2345 6700',
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: _buildEmergencyItem(
-                    context,
-                    title: 'Dean of Student Affairs',
-                    phone: '+91 80 2345 6750',
-                  ),
-                ),
 
                 // 5. Help & Support (Last Section)
                 _buildSectionHeader(context, 'Help & Support'),
@@ -525,6 +559,242 @@ class ParentProfileTab extends StatelessWidget {
       return 'No medical records yet • Tap to add';
     }
     return parts.join(' • ');
+  }
+
+  void _showChildVisibilitySheet(
+    BuildContext context,
+    ParentController controller,
+  ) {
+    final allChildren = controller.allChildren;
+    final selectedIds = controller.children.map((c) => c.id).toSet();
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final isDark = Theme.of(ctx).brightness == Brightness.dark;
+        return StatefulBuilder(
+          builder: (sheetCtx, setSheetState) {
+            final allSelected = selectedIds.length == allChildren.length;
+            return Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.78,
+              ),
+              decoration: BoxDecoration(
+                color: AppTheme.surface(ctx),
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(24)),
+              ),
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color:
+                            isDark ? Colors.white24 : const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Display Students',
+                              style: TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.bold,
+                                color: AppTheme.text(ctx),
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Select which students show across the app',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: AppTheme.textSecondary(ctx),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (!allSelected)
+                        TextButton(
+                          onPressed: () {
+                            HapticFeedback.selectionClick();
+                            setSheetState(() {
+                              selectedIds
+                                ..clear()
+                                ..addAll(allChildren.map((c) => c.id));
+                            });
+                          },
+                          child: const Text(
+                            'Show All',
+                            style: TextStyle(
+                              color: Color(0xFF2DD4BF),
+                              fontWeight: FontWeight.bold,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(height: 1),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: ListView.separated(
+                      shrinkWrap: true,
+                      physics: const BouncingScrollPhysics(),
+                      itemCount: allChildren.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 8),
+                      itemBuilder: (_, idx) {
+                        final child = allChildren[idx];
+                        final checked = selectedIds.contains(child.id);
+                        return Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () {
+                              HapticFeedback.selectionClick();
+                              setSheetState(() {
+                                if (checked) {
+                                  if (selectedIds.length > 1) {
+                                    selectedIds.remove(child.id);
+                                  }
+                                } else {
+                                  selectedIds.add(child.id);
+                                }
+                              });
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 12,
+                              ),
+                              decoration: BoxDecoration(
+                                color: checked
+                                    ? const Color(0xFF2DD4BF)
+                                        .withValues(alpha: isDark ? 0.14 : 0.08)
+                                    : AppTheme.card(ctx),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: checked
+                                      ? const Color(0xFF2DD4BF)
+                                          .withValues(alpha: 0.45)
+                                      : AppTheme.border(ctx),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  CircleAvatar(
+                                    radius: 18,
+                                    backgroundColor: const Color(0xFF2DD4BF)
+                                        .withValues(alpha: 0.15),
+                                    child: Text(
+                                      child.name.isNotEmpty
+                                          ? child.name[0].toUpperCase()
+                                          : 'S',
+                                      style: const TextStyle(
+                                        color: Color(0xFF2DD4BF),
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          child.name,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w700,
+                                            color: AppTheme.text(ctx),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${child.program} (${child.semester}) • Roll ${child.rollNumber}',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            color: AppTheme.textSecondary(ctx),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Icon(
+                                    checked
+                                        ? Icons.check_circle_rounded
+                                        : Icons.radio_button_unchecked_rounded,
+                                    color: checked
+                                        ? const Color(0xFF2DD4BF)
+                                        : AppTheme.textSecondary(ctx),
+                                    size: 22,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: ElevatedButton(
+                      onPressed: () async {
+                        HapticFeedback.lightImpact();
+                        await controller.setVisibleChildren(selectedIds);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF2DD4BF),
+                        foregroundColor: Colors.black,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      child: Text(
+                        selectedIds.length == 1
+                            ? 'Show 1 Student'
+                            : 'Show ${selectedIds.length} Students',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
   }
 
   Widget _buildSectionHeader(BuildContext context, String title) {
@@ -740,7 +1010,7 @@ class _DailyAttendanceAlertsTileState extends State<_DailyAttendanceAlertsTile>
 
   Future<void> _toggleAttendanceAlerts(bool val) async {
     HapticFeedback.lightImpact();
-    final prefs = await SharedPreferences.getInstance();
+    final parentCtrl = context.read<ParentController>();
     if (!mounted) return;
 
     if (val) {
@@ -749,7 +1019,7 @@ class _DailyAttendanceAlertsTileState extends State<_DailyAttendanceAlertsTile>
         AppPermissionType.notifications,
         featureName: 'Daily Attendance Alerts',
       );
-      await prefs.setBool('daily_attendance_alerts_enabled', granted);
+      await parentCtrl.setDailyAttendanceAlerts(granted);
       if (mounted) {
         setState(() {
           _notifGranted = granted;
@@ -759,7 +1029,7 @@ class _DailyAttendanceAlertsTileState extends State<_DailyAttendanceAlertsTile>
       return;
     }
 
-    await prefs.setBool('daily_attendance_alerts_enabled', false);
+    await parentCtrl.setDailyAttendanceAlerts(false);
     if (mounted) {
       setState(() => _alertsEnabled = false);
     }

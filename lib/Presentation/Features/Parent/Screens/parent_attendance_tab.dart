@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -76,10 +77,7 @@ class ParentAttendanceTab extends StatelessWidget {
           // 2. Academic Performance (Compact 3-Metric Summary, opens Report Card)
           _buildAcademicGradesCard(context, controller, child, isDark),
 
-          // 3. Study Activities & Homeworks (Clean & Concise List)
-          _buildStudyActivitiesCard(context, child, isDark),
-
-          // 4. School Fees & Dues (intelliattend.com payment + clickable PDF receipts)
+          // 3. School Fees & Dues (intelliattend.com payment + clickable PDF receipts)
           _SchoolFeesCard(
             child: child,
             parentName: controller.parentName,
@@ -313,9 +311,16 @@ class ParentAttendanceTab extends StatelessWidget {
   // ==========================================
   Widget _buildAcademicGradesCard(BuildContext context,
       ParentController controller, ChildProfile child, bool isDark) {
+    final serverCard = controller.reportCardForChild(child.id);
     final bool isJunior = child.id == 'child_2' || child.program.contains('7');
-    final String avgScore = isJunior ? '93.4%' : '92.5%';
-    final String classRank = isJunior ? '2nd / 42' : '3rd / 45';
+    final String avgScore = serverCard != null && serverCard.overallPercentage > 0
+        ? '${serverCard.overallPercentage.toStringAsFixed(1)}%'
+        : (isJunior ? '93.4%' : '92.5%');
+    final String classRank = serverCard?.classRank ??
+        (isJunior ? '2nd / 42' : '3rd / 45');
+    final String overallGrade = serverCard?.overallGrade ?? 'A1';
+    final String termLabel = serverCard?.termLabel ?? 'Term-1 Assessment';
+    final String nextExam = serverCard?.nextExamDate ?? '10 Dec';
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -375,7 +380,7 @@ class ParentAttendanceTab extends StatelessWidget {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 Text(
-                                  'Term-1 Assessment • Tap for Report Card',
+                                  '$termLabel • Tap for Report Card',
                                   style: TextStyle(
                                     fontSize: 11,
                                     color: AppTheme.textSecondary(context),
@@ -401,9 +406,9 @@ class ParentAttendanceTab extends StatelessWidget {
                                 const Color(0xFF10B981).withValues(alpha: 0.15),
                             borderRadius: BorderRadius.circular(6),
                           ),
-                          child: const Text(
-                            'Grade A1',
-                            style: TextStyle(
+                          child: Text(
+                            'Grade $overallGrade',
+                            style: const TextStyle(
                               fontSize: 11,
                               fontWeight: FontWeight.bold,
                               color: Color(0xFF10B981),
@@ -436,7 +441,7 @@ class ParentAttendanceTab extends StatelessWidget {
                       child: _buildMetricTile(
                         'Class Rank',
                         classRank,
-                        const Color(0xFF3B82F6),
+                        const Color(0xFF10B981),
                         context,
                       ),
                     ),
@@ -444,8 +449,8 @@ class ParentAttendanceTab extends StatelessWidget {
                     Expanded(
                       child: _buildMetricTile(
                         'Next Exam',
-                        '10 Dec',
-                        const Color(0xFFF59E0B),
+                        nextExam,
+                        const Color(0xFF2DD4BF),
                         context,
                       ),
                     ),
@@ -492,157 +497,10 @@ class ParentAttendanceTab extends StatelessWidget {
     );
   }
 
-  // ==========================================
-  // 3. STUDY ACTIVITIES & HOMEWORKS (SIMPLE)
-  // ==========================================
-  Widget _buildStudyActivitiesCard(
-      BuildContext context, ChildProfile child, bool isDark) {
-    final bool isJunior = child.id == 'child_2' || child.program.contains('7');
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: AppTheme.card(context),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: AppTheme.border(context)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.05),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF8B5CF6).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.menu_book_rounded,
-                  color: Color(0xFF8B5CF6),
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Study & Homeworks',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: AppTheme.text(context),
-                    ),
-                  ),
-                  Text(
-                    '2 Completed • 1 Due Tomorrow',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppTheme.textSecondary(context),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          _buildSimpleHomeworkRow(
-            subject: 'Mathematics',
-            title: isJunior ? 'Fractions Practice Set #3' : 'Quadratic Equations #4',
-            status: 'Graded (A+)',
-            statusColor: const Color(0xFF10B981),
-            context: context,
-          ),
-          const Divider(height: 18),
-          _buildSimpleHomeworkRow(
-            subject: 'Science',
-            title: isJunior ? 'Plant Nutrition Diagram' : 'Light Reflection Lab',
-            status: 'Verified',
-            statusColor: const Color(0xFF2DD4BF),
-            context: context,
-          ),
-          const Divider(height: 18),
-          _buildSimpleHomeworkRow(
-            subject: isJunior ? 'English' : 'Computer Science',
-            title: isJunior ? 'Creative Writing Task' : 'Python Loops Task',
-            status: 'Due Tomorrow',
-            statusColor: const Color(0xFFF59E0B),
-            context: context,
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSimpleHomeworkRow({
-    required String subject,
-    required String title,
-    required String status,
-    required Color statusColor,
-    required BuildContext context,
-  }) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                subject,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.bold,
-                  color: statusColor,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                title,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: AppTheme.text(context),
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(width: 10),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-          decoration: BoxDecoration(
-            color: statusColor.withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(6),
-          ),
-          child: Text(
-            status,
-            style: TextStyle(
-              fontSize: 10.5,
-              fontWeight: FontWeight.bold,
-              color: statusColor,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-
 }
 
 // ==========================================
-// 4. SCHOOL FEES & DUES CARD (PAYMENT REDIRECT & DOWNLOADABLE RECEIPTS)
+// 3. SCHOOL FEES & DUES CARD (PAYMENT REDIRECT & DOWNLOADABLE RECEIPTS)
 // ==========================================
 class _SchoolFeesCard extends StatefulWidget {
   final ChildProfile child;
@@ -716,20 +574,11 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
     }
   }
 
-  void _handlePaymentCallbackUri(Uri uri) {
-    final bool isPaymentReturn =
-        (uri.scheme == 'intelliattend' && uri.host == 'payment-callback') ||
-            (uri.host.contains('intelliattend.com') &&
-                uri.path.contains('payment'));
-    if (!isPaymentReturn) return;
+  Future<void> _handlePaymentCallbackUri(Uri uri) async {
+    if (!FeePaymentService.isTrustedPaymentCallbackUri(uri)) return;
 
     final status = (uri.queryParameters['status'] ?? '').toLowerCase();
     final targetId = uri.queryParameters['fee_id'];
-    final receiptNo = uri.queryParameters['receipt'] ??
-        uri.queryParameters['receipt_no'];
-    final txnId = uri.queryParameters['transaction_id'] ??
-        uri.queryParameters['txn_id'];
-    final receiptUrl = uri.queryParameters['receipt_url'];
 
     final FeeItemRecord? targetFee = _fees.cast<FeeItemRecord?>().firstWhere(
           (f) => f != null && !f.isPaid && (targetId == null || f.id == targetId),
@@ -738,19 +587,40 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
 
     _pendingPaymentFee = null;
 
-    if (targetFee != null &&
-        (status == 'success' || status == 'paid' || receiptNo != null)) {
-      _completeAndDownloadReceipt(
+    if (status == 'failed' || status == 'cancelled') {
+      if (mounted) {
+        AppSnackBar.showError(
+          context,
+          'Payment was not completed on intelliattend.com',
+        );
+      }
+      return;
+    }
+
+    if (targetFee == null) return;
+
+    // Always verify authoritative payment status with backend before marking paid.
+    final serverResult = await FeePaymentService.verifyPaymentOnServer(
+      childId: widget.child.id,
+      feeId: targetFee.id,
+    );
+
+    if (!mounted) return;
+
+    if (serverResult != null) {
+      await _completeAndDownloadReceipt(
         targetFee,
-        receiptNo: receiptNo,
-        transactionId: txnId,
-        receiptUrl: receiptUrl,
+        receiptNo: serverResult['receipt_no']?.toString(),
+        transactionId: serverResult['transaction_id']?.toString(),
+        receiptUrl: FeePaymentService.sanitizeTrustedUrl(
+          serverResult['receipt_url']?.toString(),
+        ),
       );
-    } else if (mounted && status == 'failed') {
-      AppSnackBar.showError(
-        context,
-        'Payment was not completed on intelliattend.com',
-      );
+      return;
+    }
+
+    if (status == 'success' || status == 'paid') {
+      _showPaymentReturnDialog(targetFee);
     }
   }
 
@@ -776,13 +646,15 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
         pending,
         receiptNo: serverResult['receipt_no']?.toString(),
         transactionId: serverResult['transaction_id']?.toString(),
-        receiptUrl: serverResult['receipt_url']?.toString(),
+        receiptUrl: FeePaymentService.sanitizeTrustedUrl(
+          serverResult['receipt_url']?.toString(),
+        ),
       );
       return;
     }
 
     // Gateway page returned via app switch before callback URI triggered:
-    // prompt user to confirm & download receipt or retry/cancel.
+    // prompt user to retry server verification (release) or confirm in debug.
     _pendingPaymentFee = null;
     _verifyingReturn = false;
     _showPaymentReturnDialog(pending);
@@ -835,7 +707,9 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
           ],
         ),
         content: Text(
-          'Returned from intelliattend.com for ${pendingFee.title} (${pendingFee.amountLabel}).\n\nIf payment is complete, confirm to download and display the official fee receipt here.',
+          kReleaseMode
+              ? 'Returned from intelliattend.com for ${pendingFee.title} (${pendingFee.amountLabel}).\n\nServer verification is still pending. Please re-check status once your payment confirmation settles.'
+              : 'Returned from intelliattend.com for ${pendingFee.title} (${pendingFee.amountLabel}).\n\nIf payment is complete, confirm to download and display the official fee receipt here.',
           style: TextStyle(
             fontSize: 13,
             color: AppTheme.textSecondary(ctx),
@@ -847,18 +721,33 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
             onPressed: () => Navigator.pop(ctx),
             child: const Text('Not Yet'),
           ),
-          ElevatedButton.icon(
-            onPressed: () {
-              Navigator.pop(ctx);
-              _completeAndDownloadReceipt(pendingFee);
-            },
-            icon: const Icon(Icons.download_rounded, size: 17),
-            label: const Text('Download Receipt'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF2DD4BF),
-              foregroundColor: Colors.black,
+          if (kReleaseMode)
+            ElevatedButton.icon(
+              onPressed: () {
+                Navigator.pop(ctx);
+                setState(() => _pendingPaymentFee = pendingFee);
+                _checkReturnedFromGateway();
+              },
+              icon: const Icon(Icons.refresh_rounded, size: 17),
+              label: const Text('Verify Status'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF2DD4BF),
+                foregroundColor: Colors.black,
+              ),
+            )
+          else
+            ElevatedButton.icon(
+              onPressed: () {
+                Navigator.pop(ctx);
+                _completeAndDownloadReceipt(pendingFee);
+              },
+              icon: const Icon(Icons.download_rounded, size: 17),
+              label: const Text('Download Receipt'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF2DD4BF),
+                foregroundColor: Colors.black,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -1144,12 +1033,12 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
                         color:
-                            const Color(0xFF3B82F6).withValues(alpha: 0.15),
+                            const Color(0xFF2DD4BF).withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: const Icon(
                         Icons.receipt_long_rounded,
-                        color: Color(0xFF3B82F6),
+                        color: Color(0xFF2DD4BF),
                         size: 20,
                       ),
                     ),
@@ -1189,7 +1078,7 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                 decoration: BoxDecoration(
                   color: (hasDue
-                          ? const Color(0xFFF59E0B)
+                          ? const Color(0xFFEF4444)
                           : const Color(0xFF10B981))
                       .withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(6),
@@ -1200,7 +1089,7 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                     fontSize: 10.5,
                     fontWeight: FontWeight.bold,
                     color: hasDue
-                        ? const Color(0xFFD97706)
+                        ? const Color(0xFFEF4444)
                         : const Color(0xFF10B981),
                   ),
                 ),
@@ -1273,12 +1162,12 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
               color: (hasDue ? const Color(0xFFF59E0B) : const Color(0xFF10B981))
-                  .withValues(alpha: isDark ? 0.10 : 0.08),
+                  .withValues(alpha: isDark ? 0.12 : 0.08),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
                 color:
                     (hasDue ? const Color(0xFFF59E0B) : const Color(0xFF10B981))
-                        .withValues(alpha: 0.3),
+                        .withValues(alpha: 0.35),
               ),
             ),
             child: Row(
@@ -1294,8 +1183,8 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                           fontSize: 11,
                           color: hasDue
                               ? (isDark
-                                  ? Colors.white70
-                                  : const Color(0xFF92400E))
+                                  ? const Color(0xFFF59E0B)
+                                  : const Color(0xFFD97706))
                               : const Color(0xFF10B981),
                           fontWeight: FontWeight.w600,
                         ),
@@ -1306,7 +1195,9 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                           fontSize: hasDue ? 18 : 15,
                           fontWeight: FontWeight.w900,
                           color: hasDue
-                              ? const Color(0xFFD97706)
+                              ? (isDark
+                                  ? const Color(0xFFF59E0B)
+                                  : const Color(0xFFD97706))
                               : const Color(0xFF10B981),
                         ),
                       ),
@@ -1324,8 +1215,8 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                           fontSize: 12.5, fontWeight: FontWeight.bold),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFD97706),
-                      foregroundColor: Colors.white,
+                      backgroundColor: const Color(0xFFF59E0B),
+                      foregroundColor: Colors.black,
                       elevation: 0,
                       padding: const EdgeInsets.symmetric(
                           horizontal: 14, vertical: 8),

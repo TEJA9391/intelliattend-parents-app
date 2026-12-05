@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
@@ -13,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../Core/Network/api_client.dart';
+import 'persistence_service.dart';
 
 class FeeItemRecord {
   final String id;
@@ -170,7 +170,20 @@ class FeePaymentService {
   }) async {
     final prefs = await SharedPreferences.getInstance();
     final key = 'school_fees_$childId';
-    final raw = prefs.getString(key);
+    String? raw;
+    try {
+      final cached = PersistenceService.academicBox.get(key);
+      if (cached is String && cached.isNotEmpty) raw = cached;
+    } catch (_) {}
+    final legacy = prefs.getString(key);
+    if (raw == null && legacy != null && legacy.isNotEmpty) {
+      raw = legacy;
+      // Migrate plaintext fee/financial records into the encrypted box.
+      try {
+        await PersistenceService.academicBox.put(key, legacy);
+        await prefs.remove(key);
+      } catch (_) {}
+    }
     List<FeeItemRecord> items = defaultFeesForChild(
       childId: childId,
       program: program,
@@ -205,11 +218,51 @@ class FeePaymentService {
   }
 
   static Future<void> saveFees(String childId, List<FeeItemRecord> items) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
-      'school_fees_$childId',
-      jsonEncode(items.map((e) => e.toJson()).toList()),
-    );
+    final key = 'school_fees_$childId';
+    final encoded = jsonEncode(items.map((e) => e.toJson()).toList());
+    try {
+      await PersistenceService.academicBox.put(key, encoded);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(key);
+    } catch (_) {
+      // Persistence is not initialized yet (early boot); keep a temporary copy
+      // that the next save/load migrates into Hive.
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(key, encoded);
+    }
+  }
+
+  /// Checks if an incoming deep link or redirect URI belongs to a trusted
+  /// payment callback host (`intelliattend.com` or `*.intelliattend.com`) or
+  /// the app's custom payment-callback scheme.
+  static bool isTrustedPaymentCallbackUri(Uri uri) {
+    if (uri.scheme == 'intelliattend' && uri.host == 'payment-callback') {
+      return true;
+    }
+    if (uri.scheme == 'https' &&
+        _isAllowedHost(uri.host) &&
+        (uri.path == '/payment-callback' || uri.path.startsWith('/payment'))) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Validates that an external URL uses HTTPS and points to a trusted
+  /// IntelliAttend host. Returns normalized URL string or null if untrusted.
+  static String? sanitizeTrustedUrl(String? rawUrl) {
+    if (rawUrl == null || rawUrl.trim().isEmpty) return null;
+    final parsed = Uri.tryParse(rawUrl.trim());
+    if (parsed == null || parsed.scheme != 'https' || !_isAllowedHost(parsed.host)) {
+      return null;
+    }
+    return parsed.toString();
+  }
+
+  static bool _isAllowedHost(String host) {
+    final normalized = host.toLowerCase();
+    return normalized == 'intelliattend.com' ||
+        normalized.endsWith('.intelliattend.com') ||
+        normalized == 'api.intelliattend.app';
   }
 
   static Uri buildPaymentPortalUri({
@@ -220,11 +273,8 @@ class FeePaymentService {
     required FeeItemRecord fee,
     String? portalUrlOverride,
   }) {
-    final base = Uri.parse(
-      (portalUrlOverride != null && portalUrlOverride.trim().isNotEmpty)
-          ? portalUrlOverride.trim()
-          : paymentPortalBaseUrl,
-    );
+    final sanitizedOverride = sanitizeTrustedUrl(portalUrlOverride);
+    final base = Uri.parse(sanitizedOverride ?? paymentPortalBaseUrl);
     return base.replace(queryParameters: {
       ...base.queryParameters,
       'student_id': childId,
@@ -298,20 +348,41 @@ class FeePaymentService {
         ? transactionId.trim()
         : 'TXN-IA-${DateTime.now().millisecondsSinceEpoch.toString().substring(6)}';
 
-    final updated = fee.copyWith(
+    var updated = fee.copyWith(
       status: 'PAID',
       isPaid: true,
       receiptNo: genReceipt,
       paidDate: stamp,
       transactionId: genTxn,
-      receiptUrl: receiptUrl,
+      receiptUrl: sanitizeTrustedUrl(receiptUrl),
     );
 
     try {
-      await ApiClient().dio.post(
+      final res = await ApiClient().dio.post(
         '/api/v1/parent/students/$childId/fees/confirm',
-        data: updated.toJson(),
+        data: {
+          'fee_id': fee.id,
+          'amount': fee.numericAmount,
+          'mode': 'online',
+          'reference': genTxn,
+          'remarks': fee.title,
+        },
       );
+      if (res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300 &&
+          res.data is Map) {
+        final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+        final data = Map<String, dynamic>.from(raw as Map);
+        updated = updated.copyWith(
+          receiptNo: data['receipt_no']?.toString() ?? updated.receiptNo,
+          transactionId:
+              data['transaction_id']?.toString() ?? updated.transactionId,
+          receiptUrl:
+              sanitizeTrustedUrl(data['receipt_url']?.toString()) ??
+                  updated.receiptUrl,
+        );
+      }
     } catch (_) {}
 
     return updated;
@@ -338,10 +409,11 @@ class FeePaymentService {
     final filePath =
         '${receiptsDir.path}/IntelliAttend_Receipt_$cleanReceipt.pdf';
 
-    // If backend / intelliattend.com provided a hosted PDF receipt URL, download it first.
-    if (fee.receiptUrl != null && fee.receiptUrl!.trim().isNotEmpty) {
+    // If backend / intelliattend.com provided a trusted hosted PDF receipt URL, download it first.
+    final trustedReceiptUrl = sanitizeTrustedUrl(fee.receiptUrl);
+    if (trustedReceiptUrl != null) {
       try {
-        await Dio().download(fee.receiptUrl!.trim(), filePath);
+        await ApiClient().dio.download(trustedReceiptUrl, filePath);
         final file = File(filePath);
         if (await file.exists() && await file.length() > 512) {
           return filePath;

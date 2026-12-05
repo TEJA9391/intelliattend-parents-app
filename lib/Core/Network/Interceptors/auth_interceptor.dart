@@ -1,7 +1,10 @@
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:intelli_attend_faculty/Core/Services/force_logout_service.dart';
+import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
+import 'package:intelli_attend_faculty/main.dart';
 
 /// Interceptor to automatically attach the Firebase ID Token to every request,
 /// and to translate server-side session termination (401/403) into a hard
@@ -14,57 +17,49 @@ class AuthInterceptor extends Interceptor {
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
     try {
-      debugPrint('🔍 AuthInterceptor: Checking user for path: ${options.path}');
       final user = FirebaseAuth.instance.currentUser;
+      String? token;
 
       if (user != null) {
-        debugPrint('👤 AuthInterceptor: Found user ${user.email}. Fetching token...');
-        // Fast Path: Use cached token (valid for 1 hour)
         try {
-          String? token = await user.getIdToken();
+          token = await user.getIdToken();
 
           if (token == null) {
-            debugPrint('⚠️ AuthInterceptor: Cached token null, forcing refresh...');
             token = await user.getIdToken(true);
           }
-
-          if (token != null) {
-            final authHeader = 'Bearer $token';
-            options.headers['Authorization'] = authHeader;
-
-            debugPrint('────────────────────────────────────────────────────────');
-            debugPrint('🔐 AUTH HANDSHAKE: Firebase ID Token Attached');
-            debugPrint('Token Length: ${token.length} chars');
-            debugPrint('Path: ${options.path}');
-            debugPrint('────────────────────────────────────────────────────────');
-          } else {
-            debugPrint('❌ AuthInterceptor: Token fetch returned null');
-          }
         } on FirebaseAuthException catch (e) {
-          debugPrint('🚨 AuthInterceptor FirebaseAuthException: ${e.code}');
+          if (kDebugMode) {
+            debugPrint('[Auth] FirebaseAuthException: ${e.code}');
+          }
           if (e.code == 'user-token-expired' || e.code == 'invalid-credential') {
             try {
-              debugPrint('🔄 AuthInterceptor: Token expired, forcing refresh...');
-              final newToken = await user.getIdToken(true);
-              if (newToken != null) {
-                options.headers['Authorization'] = 'Bearer $newToken';
-              }
-            } catch (refreshError) {
-              debugPrint('🚨 AuthInterceptor: Token refresh failed: $refreshError');
-            }
+              token = await user.getIdToken(true);
+            } catch (_) {}
           }
         } catch (e) {
-          debugPrint('🚨 AuthInterceptor Error: $e');
+          if (kDebugMode) debugPrint('[Auth] Error: $e');
         }
-      } else {
-        debugPrint('⚠️ AuthInterceptor: NO AUTHENTICATED USER FOUND! Header will be MISSING.');
-        debugPrint('Current Path: ${options.path}');
+      }
+
+      // Fall back to the server-issued parent session token. This keeps the
+      // app authenticated even when Firebase is temporarily unavailable, and
+      // lets the server revoke/expire the parent session independently.
+      if (token == null || token.isEmpty) {
+        try {
+          token = await ParentSecureStorage.getSessionToken();
+        } catch (_) {}
+      }
+
+      if (token != null && token.isNotEmpty) {
+        options.headers['Authorization'] = 'Bearer $token';
+        if (kDebugMode) {
+          debugPrint('[Auth] Token attached (${options.path})');
+        }
       }
     } catch (e) {
-      debugPrint('🚨 AuthInterceptor Global Error: $e');
+      if (kDebugMode) debugPrint('[Auth] Global Error: $e');
     }
 
-    debugPrint('📤 Request Headers: ${options.headers.keys.join(', ')}');
     return handler.next(options);
   }
 
@@ -98,20 +93,27 @@ class AuthInterceptor extends Interceptor {
         return handler.next(err);
       }
 
-      // Attempt token refresh and retry for all other 401s (likely expired token)
-      debugPrint('🔄 AuthInterceptor: 401 received. Attempting token refresh and retry...');
-      try {
-        final user = FirebaseAuth.instance.currentUser;
-        if (user != null) {
-          final newToken = await user.getIdToken(true);
-          if (newToken != null && err.requestOptions.headers.containsKey('Authorization')) {
-            err.requestOptions.headers['Authorization'] = 'Bearer $newToken';
-            final response = await _dio.fetch(err.requestOptions);
-            return handler.resolve(response);
+      // Attempt token refresh and retry once for 401s (likely expired token)
+      if (err.requestOptions.extra['_auth_retried'] != true) {
+        if (kDebugMode) {
+          debugPrint('[Auth] 401 received; attempting token refresh and retry');
+        }
+        try {
+          final user = FirebaseAuth.instance.currentUser;
+          if (user != null) {
+            final newToken = await user.getIdToken(true);
+            if (newToken != null) {
+              err.requestOptions.extra['_auth_retried'] = true;
+              err.requestOptions.headers['Authorization'] = 'Bearer $newToken';
+              final response = await _dio.fetch(err.requestOptions);
+              return handler.resolve(response);
+            }
+          }
+        } catch (refreshError) {
+          if (kDebugMode) {
+            debugPrint('[Auth] Token refresh + retry failed: $refreshError');
           }
         }
-      } catch (refreshError) {
-        debugPrint('🚨 AuthInterceptor: Token refresh + retry failed: $refreshError');
       }
 
       // Refresh + retry failed. Fall through to ForceLogout.
@@ -124,7 +126,30 @@ class AuthInterceptor extends Interceptor {
 
     if (statusCode == 403) {
       final detail = _extractDetail(err);
-      debugPrint('🚨 AuthInterceptor: 403 Forbidden — $detail');
+      final errorCode = _extractErrorCode(err);
+      if (kDebugMode) {
+        debugPrint('[Auth] 403 Forbidden ($errorCode) — $detail');
+      }
+
+      if (errorCode == 'TENANT_SUSPENDED' ||
+          detail?.toUpperCase().contains('TENANT_SUSPENDED') == true) {
+        _showGlobalNotice(
+          detail?.isNotEmpty == true
+              ? detail!
+              : 'Your school portal is currently suspended. Please contact administration.',
+        );
+        return handler.next(err);
+      }
+
+      if (errorCode == 'MODULE_NOT_ENABLED' ||
+          detail?.toUpperCase().contains('MODULE_NOT_ENABLED') == true) {
+        _showGlobalNotice(
+          detail?.isNotEmpty == true
+              ? detail!
+              : 'This feature is not enabled for your school.',
+        );
+        return handler.next(err);
+      }
 
       if (detail?.toUpperCase().contains('ACCOUNT_SUSPENDED') == true ||
           detail?.toUpperCase().contains('BLOCKED') == true ||
@@ -148,6 +173,38 @@ class AuthInterceptor extends Interceptor {
     }
 
     return handler.next(err);
+  }
+
+  String _extractErrorCode(DioException err) {
+    try {
+      final data = err.response?.data;
+      if (data is Map) {
+        return (data['error_code'] ?? data['code'] ?? '')
+            .toString()
+            .trim()
+            .toUpperCase();
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  void _showGlobalNotice(String message) {
+    try {
+      final ctx = IntelliAttendApp.navigatorKey.currentContext;
+      if (ctx == null || !ctx.mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(ctx);
+      if (messenger == null) return;
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message),
+            backgroundColor: const Color(0xFFEF4444),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+    } catch (_) {}
   }
 
   String? _extractDetail(DioException err) {

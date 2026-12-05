@@ -1,10 +1,14 @@
-import 'dart:io';
+import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../../../Core/Network/api_client.dart';
 import '../../../Theme/app_theme.dart';
 import '../../Widgets/app_snack_bar.dart';
+import '../Parent/Controllers/parent_controller.dart';
 
 class ReportIssuePage extends StatefulWidget {
   const ReportIssuePage({Key? key}) : super(key: key);
@@ -117,27 +121,87 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
     }
   }
 
-  void _submitIssue() async {
+  Future<void> _submitIssue() async {
     HapticFeedback.mediumImpact();
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isSubmitting = true);
 
-    // Simulate API submission
-    await Future.delayed(const Duration(seconds: 1));
+    String? activeStudentId;
+    try {
+      activeStudentId = context.read<ParentController>().activeChildId;
+    } catch (_) {}
 
-    if (mounted) {
+    try {
+      final formMap = <String, dynamic>{
+        'category': _selectedCategory,
+        'subject': _subjectController.text.trim(),
+        'description': _descriptionController.text.trim(),
+        'priority': 'normal',
+        if (activeStudentId != null && activeStudentId.isNotEmpty)
+          'student_id': activeStudentId,
+        if (_includeDiagnostics)
+          'diagnostics_json': jsonEncode({
+            'platform': 'android',
+            'app': 'IntelliAttend Parent v2.4.0 (Build 140)',
+            'portal': 'Guardian Portal',
+          }),
+      };
+
+      if (_pickedFile?.path != null && _pickedFile!.path!.isNotEmpty) {
+        formMap['attachment'] = await MultipartFile.fromFile(
+          _pickedFile!.path!,
+          filename: _pickedFile!.name,
+        );
+      }
+
+      final res = await ApiClient().dio.post(
+        '/api/v1/parent/support/tickets',
+        data: FormData.fromMap(formMap),
+        options: Options(contentType: 'multipart/form-data'),
+      );
+
+      String ticketId = 'IA-${DateTime.now().millisecondsSinceEpoch % 100000}';
+      if (res.data is Map) {
+        final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+        final id = (raw['ticket_id'] ?? raw['id'])?.toString().trim();
+        if (id != null && id.isNotEmpty) {
+          ticketId = id;
+        }
+      }
+
+      if (mounted) {
+        setState(() => _isSubmitting = false);
+        _showSuccessDialog(ticketId);
+      }
+    } on DioException catch (e) {
+      if (!mounted) return;
       setState(() => _isSubmitting = false);
-      _showSuccessDialog();
+      final respData = e.response?.data;
+      final detail = respData is Map
+          ? (respData['detail'] ?? respData['message'] ?? '').toString().trim()
+          : '';
+      AppSnackBar.showError(
+        context,
+        detail.isNotEmpty
+            ? detail
+            : 'Could not submit report right now. Please try again.',
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      AppSnackBar.showError(
+        context,
+        'Could not submit report right now. Please try again.',
+      );
     }
   }
 
-  void _showSuccessDialog() {
+  void _showSuccessDialog(String ticketId) {
     showDialog(
       context: context,
       barrierDismissible: false,
       builder: (context) {
-        final isDark = Theme.of(context).brightness == Brightness.dark;
         return AlertDialog(
           backgroundColor: AppTheme.card(context),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
@@ -172,7 +236,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                 ),
                 const SizedBox(height: 10),
                 Text(
-                  "Thank you for reporting this issue. A support ticket #IA-${DateTime.now().millisecondsSinceEpoch % 100000} has been created and our team will get back to you shortly.",
+                  "Thank you for reporting this issue. A support ticket #$ticketId has been created and our team will get back to you shortly.",
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: AppTheme.textSecondary(context),
@@ -732,7 +796,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                   ),
                 ),
                 child: Text(
-                  "• Device: Android Device (SDK 34)\n• App: IntelliAttend Parent v2.4.0 (Build 140)\n• Portal: Guardian Portal • Network: Connected\n• Session ID: #IA-SEC-${DateTime.now().millisecondsSinceEpoch % 10000}",
+                  "• Device: Android Device (SDK 34)\n• App: IntelliAttend Parent v2.4.0 (Build 140)\n• Portal: Guardian Portal • Network: Connected",
                   style: TextStyle(
                     fontFamily: 'monospace',
                     fontSize: 11,

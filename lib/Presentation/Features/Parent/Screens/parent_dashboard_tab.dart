@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
+import '../../../../Services/report_card_pdf_service.dart';
 import '../../../../Theme/app_theme.dart';
+import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
 import '../Widgets/child_switcher_bar.dart';
@@ -443,8 +445,12 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final todayClasses = controller.todayClasses;
 
-    // Weekly routine schedule per day
-    final weeklySchedule = <String, List<PeriodAttendance>>{
+    // Weekly routine schedule per day (server timetable preferred, local fallback offline)
+    final serverTimetable = controller.weeklyTimetableForChild(child.id);
+    final weeklySchedule =
+        (serverTimetable != null && serverTimetable.isNotEmpty)
+            ? serverTimetable
+            : <String, List<PeriodAttendance>>{
       'Mon (Today)': todayClasses,
       'Tuesday': [
         const PeriodAttendance(
@@ -771,6 +777,31 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
     final dayKeys = weeklySchedule.keys.toList();
     int selectedDayIdx = 0;
 
+    Future<void> downloadTimetable(BuildContext sheetCtx) async {
+      HapticFeedback.lightImpact();
+      try {
+        await ReportCardPdfService.downloadClassTimetablePdf(
+          child: child,
+          weeklySchedule: weeklySchedule,
+          parentName: controller.parentName,
+        );
+        if (sheetCtx.mounted) {
+          AppSnackBar.showSuccess(
+            sheetCtx,
+            'Timetable PDF saved',
+            icon: Icons.table_chart_rounded,
+          );
+        }
+      } catch (_) {
+        if (sheetCtx.mounted) {
+          AppSnackBar.showError(
+            sheetCtx,
+            'Failed to generate Timetable PDF',
+          );
+        }
+      }
+    }
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -835,6 +866,15 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                             ),
                           ],
                         ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        tooltip: 'Download Timetable (Table PDF)',
+                        icon: const Icon(
+                          Icons.download_rounded,
+                          color: Color(0xFF2DD4BF),
+                        ),
+                        onPressed: () => downloadTimetable(ctx),
                       ),
                     ],
                   ),
@@ -1077,47 +1117,116 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
     HapticFeedback.lightImpact();
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
-    // School daily homework tasks
-    final homeworks = [
+    final serverHomeworks = controller.homeworksForChild(child.id);
+    final List<Map<String, dynamic>> homeworks = (serverHomeworks != null &&
+            serverHomeworks.isNotEmpty)
+        ? serverHomeworks.map((raw) {
+            final statusType =
+                (raw['status_type'] ?? 'pending').toString().toLowerCase();
+            final (Color statusColor, IconData statusIcon) =
+                switch (statusType) {
+              'checked' => (const Color(0xFF10B981), Icons.task_alt_rounded),
+              'in_progress' => (
+                  const Color(0xFF3B82F6),
+                  Icons.pending_actions_rounded,
+                ),
+              _ => (
+                  const Color(0xFFF59E0B),
+                  Icons.assignment_late_rounded,
+                ),
+            };
+            return <String, dynamic>{
+              'title': (raw['title'] ?? 'Homework Task').toString(),
+              'subject': (raw['subject'] ?? '').toString(),
+              'due': (raw['due'] ?? raw['due_date'] ?? '').toString(),
+              'assigned': (raw['assigned'] ?? '').toString(),
+              'teacher': (raw['teacher'] ??
+                      (child.mentorName.isNotEmpty
+                          ? child.mentorName
+                          : 'Class Teacher'))
+                  .toString(),
+              'submissionType':
+                  (raw['submission_type'] ?? 'Notebook / Portal').toString(),
+              'status': (raw['status'] ?? 'Pending Submission').toString(),
+              'statusColor': statusColor,
+              'icon': statusIcon,
+              'instructions': (raw['instructions'] ?? '').toString(),
+              'remarks': (raw['remarks'] ?? '').toString(),
+              if (raw['attachment_url'] != null)
+                'attachment_url': raw['attachment_url'],
+            };
+          }).toList()
+        : [
       {
         'title': 'Chapter 4: Quadratic Equations - Exercise 4.2 (Q1 to Q8)',
         'subject': 'Mathematics • Class 10',
         'due': 'Due Tomorrow, 8:30 AM',
+        'assigned': 'Assigned Today • 11:15 AM',
+        'teacher': child.mentorName.isNotEmpty ? child.mentorName : 'Mrs. Kavitha Rao',
+        'submissionType': 'Fair Notebook Submission',
         'status': 'Pending Submission',
         'statusColor': const Color(0xFFF59E0B),
         'icon': Icons.assignment_late_rounded,
+        'instructions':
+            'Solve Questions 1 to 8 from NCERT Exercise 4.2 using the factorization method. Show complete intermediate steps and box each final root value.',
+        'remarks':
+            'Ensure your ward revises splitting the middle term before attempting word problems Q5–Q8.',
       },
       {
         'title': 'Life Processes: Draw & Label Human Digestive System in Science Record',
         'subject': 'Science (Biology) • Class 10',
         'due': 'Due Friday, Nov 27',
+        'assigned': 'Assigned Nov 24 • 2:00 PM',
+        'teacher': 'Dr. Ramesh Babu',
+        'submissionType': 'Biology Practical Record Book',
         'status': 'In Progress',
         'statusColor': const Color(0xFF3B82F6),
         'icon': Icons.pending_actions_rounded,
+        'instructions':
+            'Draw a neat pencil diagram of the Human Alimentary Canal on the unruled page. Clearly label Salivary Glands, Oesophagus, Stomach, Liver, Pancreas, Small Intestine, and Large Intestine with enzyme notes on the facing ruled sheet.',
+        'remarks': 'Practical record verification will take place during Friday lab period.',
       },
       {
         'title': 'Essay: "Impact of Digital Learning on Modern Schools" (250 Words)',
         'subject': 'English Language & Literature',
         'due': 'Submitted on Nov 22',
+        'assigned': 'Assigned Nov 19 • 10:00 AM',
+        'teacher': 'Ms. Ananya Sharma',
+        'submissionType': 'English Composition Notebook',
         'status': 'Checked: Grade A+ (Excellent)',
         'statusColor': const Color(0xFF10B981),
         'icon': Icons.task_alt_rounded,
+        'instructions':
+            'Write a structured 250-word essay with an Introduction, 2 Body Paragraphs covering benefits and mindful screen-time balance, and a Conclusion.',
+        'remarks': 'Well-articulated arguments, clean handwriting, and zero grammatical errors.',
       },
       {
         'title': 'India Map Pointing: 5 Key Centers of 1857 Revolt in India Map',
         'subject': 'Social Science (History)',
         'due': 'Submitted on Nov 20',
+        'assigned': 'Assigned Nov 17 • 1:15 PM',
+        'teacher': 'Mr. Suresh Verma',
+        'submissionType': 'Political Map Sheet',
         'status': 'Checked: 10/10 ⭐⭐⭐',
         'statusColor': const Color(0xFF10B981),
         'icon': Icons.task_alt_rounded,
+        'instructions':
+            'Locate and label Meerut, Delhi, Kanpur, Lucknow, and Jhansi on an outline political map of India with key dates and leader names in the legend box.',
+        'remarks': 'All 5 centers accurately marked with neat legend formatting.',
       },
       {
         'title': 'Python Script: Write program to calculate Simple & Compound Interest',
         'subject': 'Computer Science & AI',
         'due': 'Submitted on Nov 18',
+        'assigned': 'Assigned Nov 15 • 3:00 PM',
+        'teacher': 'Mr. Karthik Nair',
+        'submissionType': 'CS Lab Journal & Output Printout',
         'status': 'Checked: Grade A1',
         'statusColor': const Color(0xFF10B981),
         'icon': Icons.task_alt_rounded,
+        'instructions':
+            'Write a Python function taking principal, annual rate, and time in years as input, then print both Simple Interest and Compound Interest formatted to 2 decimal places.',
+        'remarks': 'Clean code structure and verified test outputs for 3 sample cases.',
       },
     ];
 
@@ -1208,87 +1317,110 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                     final h = homeworks[idx];
                     final color = h['statusColor'] as Color;
 
-                    return Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: AppTheme.card(ctx),
+                    return Material(
+                      color: Colors.transparent,
+                      child: InkWell(
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: isDark ? Colors.white10 : const Color(0xFFE2E8F0),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          Navigator.of(ctx).push(
+                            MaterialPageRoute(
+                              builder: (_) => _HomeworkDetailScreen(
+                                child: child,
+                                homework: h,
+                              ),
+                            ),
+                          );
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: AppTheme.card(ctx),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: isDark ? Colors.white10 : const Color(0xFFE2E8F0),
+                            ),
+                          ),
+                          child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Container(
-                                padding: const EdgeInsets.all(8),
-                                decoration: BoxDecoration(
-                                  color: color.withValues(alpha: 0.14),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Icon(h['icon'] as IconData, size: 18, color: color),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      h['title'] as String,
-                                      style: TextStyle(
-                                        color: AppTheme.text(ctx),
-                                        fontWeight: FontWeight.bold,
-                                        fontSize: 13.5,
-                                      ),
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.all(8),
+                                    decoration: BoxDecoration(
+                                      color: color.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(10),
                                     ),
-                                    const SizedBox(height: 3),
-                                    Text(
-                                      h['subject'] as String,
-                                      style: TextStyle(
-                                        color: AppTheme.textSecondary(ctx),
-                                        fontSize: 11.5,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 10),
-                          const Divider(height: 1),
-                          const SizedBox(height: 8),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Text(
-                                h['due'] as String,
-                                style: TextStyle(
-                                  color: isDark ? Colors.white60 : const Color(0xFF64748B),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: color.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(6),
-                                ),
-                                child: Text(
-                                  h['status'] as String,
-                                  style: TextStyle(
-                                    color: color,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.bold,
+                                    child: Icon(h['icon'] as IconData, size: 18, color: color),
                                   ),
-                                ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          h['title'] as String,
+                                          style: TextStyle(
+                                            color: AppTheme.text(ctx),
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13.5,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          h['subject'] as String,
+                                          style: TextStyle(
+                                            color: AppTheme.textSecondary(ctx),
+                                            fontSize: 11.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 18,
+                                    color: AppTheme.textSecondary(ctx),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              const Divider(height: 1),
+                              const SizedBox(height: 8),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Text(
+                                    h['due'] as String,
+                                    style: TextStyle(
+                                      color: isDark ? Colors.white60 : const Color(0xFF64748B),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: color.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      h['status'] as String,
+                                      style: TextStyle(
+                                        color: color,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
-                        ],
+                        ),
                       ),
                     );
                   },
@@ -1298,6 +1430,303 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
           ),
         );
       },
+    );
+  }
+}
+
+class _HomeworkDetailScreen extends StatelessWidget {
+  final ChildProfile child;
+  final Map<String, dynamic> homework;
+
+  const _HomeworkDetailScreen({
+    required this.child,
+    required this.homework,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final Color statusColor = homework['statusColor'] as Color;
+    final IconData icon = homework['icon'] as IconData;
+
+    return Scaffold(
+      backgroundColor: AppTheme.bg(context),
+      appBar: AppBar(
+        backgroundColor: AppTheme.surface(context),
+        elevation: 0,
+        surfaceTintColor: Colors.transparent,
+        leading: IconButton(
+          icon: Icon(
+            Icons.arrow_back_ios_new_rounded,
+            color: AppTheme.text(context),
+            size: 20,
+          ),
+          onPressed: () => Navigator.pop(context),
+        ),
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Homework Details',
+              style: TextStyle(
+                color: AppTheme.text(context),
+                fontSize: 17,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            Text(
+              '${child.name} • ${child.program} (${child.semester})',
+              style: TextStyle(
+                color: AppTheme.textSecondary(context),
+                fontSize: 11.5,
+              ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        physics: const BouncingScrollPhysics(),
+        children: [
+          // 1. Hero Task Card
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: AppTheme.card(context),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: statusColor.withValues(alpha: isDark ? 0.35 : 0.25),
+                width: 1.2,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(icon, size: 22, color: statusColor),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        homework['subject'] as String,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textSecondary(context),
+                        ),
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        homework['status'] as String,
+                        style: TextStyle(
+                          color: statusColor,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  homework['title'] as String,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: AppTheme.text(context),
+                    height: 1.35,
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // 2. Schedule & Submission Info
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: AppTheme.card(context),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: AppTheme.border(context)),
+            ),
+            child: Column(
+              children: [
+                _buildInfoRow(
+                  context,
+                  Icons.event_available_rounded,
+                  'Schedule',
+                  homework['assigned'] as String,
+                ),
+                const Divider(height: 18),
+                _buildInfoRow(
+                  context,
+                  Icons.schedule_rounded,
+                  'Deadline / Status',
+                  homework['due'] as String,
+                ),
+                const Divider(height: 18),
+                _buildInfoRow(
+                  context,
+                  Icons.person_rounded,
+                  'Subject Teacher',
+                  homework['teacher'] as String,
+                ),
+                const Divider(height: 18),
+                _buildInfoRow(
+                  context,
+                  Icons.inventory_2_outlined,
+                  'Submission Mode',
+                  homework['submissionType'] as String,
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // 3. Detailed Instructions
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: AppTheme.card(context),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: AppTheme.border(context)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.description_rounded,
+                      size: 18,
+                      color: Color(0xFF2DD4BF),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Task Instructions',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.text(context),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  homework['instructions'] as String,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.5,
+                    color: AppTheme.textSecondary(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 14),
+
+          // 4. Teacher Note
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: const Color(0xFF2DD4BF).withValues(alpha: isDark ? 0.10 : 0.08),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: const Color(0xFF2DD4BF).withValues(alpha: 0.3),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.tips_and_updates_rounded,
+                      size: 18,
+                      color: Color(0xFF2DD4BF),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      'Teacher Remarks',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.text(context),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  homework['remarks'] as String,
+                  style: TextStyle(
+                    fontSize: 13,
+                    height: 1.45,
+                    color: AppTheme.text(context),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInfoRow(
+    BuildContext context,
+    IconData icon,
+    String label,
+    String value,
+  ) {
+    return Row(
+      children: [
+        Icon(icon, size: 17, color: const Color(0xFF2DD4BF)),
+        const SizedBox(width: 10),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            color: AppTheme.textSecondary(context),
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            value,
+            textAlign: TextAlign.end,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: AppTheme.text(context),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

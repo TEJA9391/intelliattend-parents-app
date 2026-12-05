@@ -17,9 +17,15 @@ class ThemeController {
 
   /// Toggle between Light and Dark mode with Switch
   static void toggle() {
-    themeMode.value =
-        (themeMode.value == ThemeMode.dark) ? ThemeMode.light : ThemeMode.dark;
-    _prefs?.setBool('is_dark_mode', themeMode.value == ThemeMode.dark);
+    setDarkMode(themeMode.value != ThemeMode.dark);
+  }
+
+  /// Sets Light/Dark mode explicitly (used when syncing server preferences).
+  static void setDarkMode(bool isDark) {
+    final next = isDark ? ThemeMode.dark : ThemeMode.light;
+    if (themeMode.value == next) return;
+    themeMode.value = next;
+    _prefs?.setBool('is_dark_mode', isDark);
   }
 
   static Future<void> resetToDefaults() async {

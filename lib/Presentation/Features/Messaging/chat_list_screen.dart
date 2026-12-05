@@ -83,7 +83,7 @@ class _ChatListScreenState extends State<ChatListScreen> {
           ),
           IconButton(
             tooltip: 'New chat',
-            icon: Icon(Icons.edit_rounded, color: AppTheme.primary(context)),
+            icon: Icon(Icons.edit_rounded, color: AppTheme.text(context)),
             onPressed: () => _showNewChatSheet(context),
           ),
         ],
@@ -145,7 +145,7 @@ class _OfflineBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       child: Row(
         children: [
-          const Icon(Icons.cloud_off_rounded, size: 18, color: AppTheme.accentGold),
+          Icon(Icons.cloud_off_rounded, size: 18, color: AppTheme.text(context)),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
@@ -196,7 +196,7 @@ class _EmptyState extends StatelessWidget {
               child: Icon(
                 Icons.chat_bubble_outline_rounded,
                 size: 40,
-                color: AppTheme.primary(context),
+                color: AppTheme.text(context),
               ),
             ),
             const SizedBox(height: 18),
@@ -358,7 +358,7 @@ class _ConversationTile extends StatelessWidget {
               if (conversation.isPinned)
                 Padding(
                   padding: const EdgeInsets.only(right: 5),
-                  child: Icon(Icons.push_pin_rounded, size: 13, color: AppTheme.primary(context)),
+                  child: Icon(Icons.push_pin_rounded, size: 13, color: AppTheme.textSecondary(context)),
                 ),
               Expanded(
                 child: recording
@@ -443,7 +443,7 @@ class _ConversationTile extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             ListTile(
-              leading: Icon(Icons.push_pin_rounded, color: AppTheme.primary(ctx)),
+              leading: Icon(Icons.push_pin_rounded, color: AppTheme.text(ctx)),
               title: Text(conversation.isPinned ? 'Unpin chat' : 'Pin chat',
                   style: GoogleFonts.inter(color: AppTheme.text(ctx), fontSize: 15, fontWeight: FontWeight.w600)),
               onTap: () => Navigator.pop(ctx, 'pin'),
@@ -461,13 +461,13 @@ class _ConversationTile extends StatelessWidget {
               onTap: () => Navigator.pop(ctx, 'archive'),
             ),
             ListTile(
-              leading: const Icon(Icons.block_rounded, color: AppTheme.errorRed),
+              leading: Icon(Icons.block_rounded, color: AppTheme.text(ctx)),
               title: Text(conversation.isBlocked ? 'Unblock' : 'Block',
                   style: GoogleFonts.inter(color: AppTheme.errorRed, fontSize: 15, fontWeight: FontWeight.w600)),
               onTap: () => Navigator.pop(ctx, 'block'),
             ),
             ListTile(
-              leading: const Icon(Icons.delete_outline_rounded, color: AppTheme.errorRed),
+              leading: Icon(Icons.delete_outline_rounded, color: AppTheme.text(ctx)),
               title: const Text('Delete chat',
                   style: TextStyle(color: AppTheme.errorRed)),
               onTap: () => Navigator.pop(ctx, 'delete'),

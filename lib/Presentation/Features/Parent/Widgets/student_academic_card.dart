@@ -127,7 +127,7 @@ class _StudentAcademicCardState extends State<StudentAcademicCard> {
               _toggleFlip, // Tapping anywhere on the card flips between Front & Back!
           borderRadius: BorderRadius.circular(22),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -199,6 +199,33 @@ class _StudentAcademicCardState extends State<StudentAcademicCard> {
                   firstChild: _buildAcademicFront(context, child, isDark),
                   secondChild:
                       _buildEmergencyBack(context, child, transit, isDark),
+                ),
+
+                const SizedBox(height: 6),
+                Center(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.touch_app_rounded,
+                        size: 11.5,
+                        color: AppTheme.textSecondary(context)
+                            .withValues(alpha: isDark ? 0.50 : 0.60),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        _isBackFlipped
+                            ? 'Tap card for Student Info'
+                            : 'Tap card for Emergency & Safety ID',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w500,
+                          color: AppTheme.textSecondary(context)
+                              .withValues(alpha: isDark ? 0.50 : 0.60),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),

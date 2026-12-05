@@ -277,7 +277,8 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
             icon: Icons.report_problem_outlined,
             label: 'Report Faculty / Grievance',
             labelColor: const Color(0xFFEF4444),
-            trailing: const Icon(Icons.chevron_right_rounded, color: Color(0xFFEF4444), size: 20),
+            trailing: Icon(Icons.chevron_right_rounded,
+                color: AppTheme.text(context), size: 20),
             onTap: () => _showReportFacultySheet(context),
             isLast: true,
             isDark: isDark,
@@ -348,9 +349,9 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
                           color: const Color(0xFFEF4444).withValues(alpha: 0.12),
                           shape: BoxShape.circle,
                         ),
-                        child: const Icon(
+                        child: Icon(
                           Icons.report_problem_rounded,
-                          color: Color(0xFFEF4444),
+                          color: AppTheme.text(context),
                           size: 22,
                         ),
                       ),
@@ -502,7 +503,9 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
                                             ? Icons.radio_button_checked_rounded
                                             : Icons.radio_button_off_rounded,
                                         size: 16,
-                                        color: isSelected ? const Color(0xFFEF4444) : AppTheme.textSecondary(context),
+                                        color: isSelected
+                                            ? AppTheme.text(context)
+                                            : AppTheme.textSecondary(context),
                                       ),
                                       const SizedBox(width: 10),
                                       Expanded(
@@ -625,9 +628,9 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
                             ),
                             child: Row(
                               children: [
-                                const Icon(
+                                Icon(
                                   Icons.error_outline_rounded,
-                                  color: Color(0xFFEF4444),
+                                  color: AppTheme.text(context),
                                   size: 18,
                                 ),
                                 const SizedBox(width: 8),
@@ -690,9 +693,10 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
                                     builder: (c) => AlertDialog(
                                       backgroundColor: AppTheme.card(context),
                                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                                      title: const Row(
+                                      title: Row(
                                         children: [
-                                          Icon(Icons.check_circle_rounded, color: Color(0xFF2DD4BF), size: 24),
+                                          Icon(Icons.check_circle_rounded,
+                                              color: AppTheme.text(context), size: 24),
                                           SizedBox(width: 10),
                                           Text('Report Submitted', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
                                         ],
@@ -714,7 +718,8 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
                                             ),
                                             child: Row(
                                               children: [
-                                                const Icon(Icons.confirmation_number_outlined, size: 16, color: Color(0xFF2DD4BF)),
+                                                Icon(Icons.confirmation_number_outlined,
+                                                    size: 16, color: AppTheme.text(context)),
                                                 const SizedBox(width: 8),
                                                 Text(
                                                   'Grievance ID: $refId',
@@ -773,7 +778,8 @@ class _ViewProfileScreenState extends State<ViewProfileScreen> {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Copied to clipboard'),
+          content: const Text('Copied to clipboard'),
+          duration: const Duration(seconds: 3),
           behavior: SnackBarBehavior.floating,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         ),
@@ -810,7 +816,7 @@ class _ActionCircle extends StatelessWidget {
               shape: BoxShape.circle,
               border: Border.all(color: color.withValues(alpha: 0.4), width: 1.5),
             ),
-            child: Icon(icon, color: color, size: 30),
+            child: Icon(icon, color: AppTheme.text(context), size: 30),
           ),
           const SizedBox(height: 8),
           Text(
@@ -871,7 +877,7 @@ class _InfoTile extends StatelessWidget {
               color: AppTheme.primary(context).withValues(alpha: 0.1),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: Icon(icon, color: AppTheme.primary(context), size: 18),
+            child: Icon(icon, color: AppTheme.textSecondary(context), size: 18),
           ),
           const SizedBox(width: 14),
           Expanded(
@@ -947,7 +953,7 @@ class _ContactButton extends StatelessWidget {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, color: color, size: 20),
+            Icon(icon, color: AppTheme.text(context), size: 20),
             const SizedBox(width: 8),
             Text(
               label,
@@ -1004,7 +1010,7 @@ class _SettingsRow extends StatelessWidget {
             : null,
         child: Row(
           children: [
-            Icon(icon, color: labelColor ?? AppTheme.textSecondary(context), size: 22),
+            Icon(icon, color: AppTheme.textSecondary(context), size: 22),
             const SizedBox(width: 14),
             Expanded(
               child: Text(

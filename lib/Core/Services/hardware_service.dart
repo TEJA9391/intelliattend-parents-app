@@ -38,14 +38,16 @@ class HardwareService {
 
       final deviceId = metadata['device_id'] ?? await _channel.invokeMethod<String>('getDeviceId') ?? 'unknown';
 
-      // Collect extended device info in parallel
-      final results = await Future.wait([
-        _channel.invokeMethod<String>('getDeviceName') ?? Future.value(''),
-        _channel.invokeMethod<String>('getCpuArchitecture') ?? Future.value(''),
-        _channel.invokeMethod<String>('getScreenResolution') ?? Future.value(''),
-        _channel.invokeMethod<String>('getLocalIpAddress') ?? Future.value(''),
-        _channel.invokeMethod<String>('getNetworkType') ?? Future.value(''),
-        _channel.invokeMethod<bool>('hasScreenLock') ?? Future.value(false),
+      // Collect extended device info in parallel. `invokeMethod` can resolve to
+      // null when the platform channel is missing (e.g. iOS key not present),
+      // so each value is normalized after the await.
+      final results = await Future.wait<dynamic>([
+        _channel.invokeMethod<String>('getDeviceName'),
+        _channel.invokeMethod<String>('getCpuArchitecture'),
+        _channel.invokeMethod<String>('getScreenResolution'),
+        _channel.invokeMethod<String>('getLocalIpAddress'),
+        _channel.invokeMethod<String>('getNetworkType'),
+        _channel.invokeMethod<bool>('hasScreenLock'),
       ]);
 
       String? integrityToken;
@@ -68,12 +70,12 @@ class HardwareService {
         brand: metadata['brand'] ?? '',
         osVersion: metadata['androidVersion'] ?? metadata['os_version'] ?? 'Unknown',
         sdkVersion: metadata['sdkVersion'] ?? '',
-        deviceName: results[0] as String,
-        cpuArchitecture: results[1] as String,
-        screenResolution: results[2] as String,
-        localIpAddress: results[3] as String,
-        networkType: results[4] as String,
-        hasScreenLock: results[5] as bool,
+        deviceName: (results[0] as String?) ?? '',
+        cpuArchitecture: (results[1] as String?) ?? '',
+        screenResolution: (results[2] as String?) ?? '',
+        localIpAddress: (results[3] as String?) ?? '',
+        networkType: (results[4] as String?) ?? '',
+        hasScreenLock: (results[5] as bool?) ?? false,
         isRooted: isRooted,
         appVersion: '${packageInfo.version}+${packageInfo.buildNumber}',
       );

@@ -65,18 +65,22 @@ class AttendanceRepository {
       final body = {
         'slot_id': scheduledClass.id,
       };
-      debugPrint("📦 Request Body: $body");
+      if (kDebugMode) {
+        debugPrint('[AttendanceRepo] Starting session');
+      }
       final response = await _apiClient.dio.post(
         '/api/v1/faculty/start_session',
         data: body,
       );
 
-      debugPrint("✅ API SUCCESS: HTTP ${response.statusCode}");
-      debugPrint("🔑 OTP FROM SERVER: ${response.data['otp']}");
-      debugPrint("📦 FULL RESPONSE: ${response.data}");
+      if (kDebugMode) {
+        debugPrint('[AttendanceRepo] Session started: HTTP ${response.statusCode}');
+      }
       return SessionStartResponse.fromJson(response.data);
     } on DioException catch (e) {
-      debugPrint("❌ API ERROR: ${e.response?.statusCode} - ${e.response?.data}");
+      if (kDebugMode) {
+        debugPrint('[AttendanceRepo] Start session error: ${e.response?.statusCode}');
+      }
       final data = e.response?.data;
       final errorCode = data?['error_code']?.toString();
       final message = data?['message']?.toString() ??
@@ -96,15 +100,18 @@ class AttendanceRepository {
   /// COMMAND: Refresh/Rotate OTP (Every 30 seconds)
   /// Endpoint: /api/v1/faculty/refresh_otp
   Future<SessionStartResponse?> refreshOtp(String sessionId) async {
-    debugPrint("🔄 API CALL: Refreshing OTP for session: $sessionId");
+    if (kDebugMode) {
+      debugPrint('[AttendanceRepo] Refreshing OTP for session');
+    }
     try {
       final response = await _apiClient.dio.post(
         '/api/v1/faculty/refresh_otp',
         data: {'session_id': sessionId},
       );
       if (response.statusCode == 200) {
-        debugPrint("🔑 NEW OTP FROM SERVER: ${response.data['otp']}");
-        debugPrint("📦 REFRESH RESPONSE: ${response.data}");
+        if (kDebugMode) {
+          debugPrint('[AttendanceRepo] OTP refreshed successfully');
+        }
         return SessionStartResponse.fromJson(response.data);
       }
       return null;

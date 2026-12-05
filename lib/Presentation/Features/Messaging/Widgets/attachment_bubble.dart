@@ -620,7 +620,10 @@ class _AttachmentBubbleState extends State<AttachmentBubble> {
       final path = await _resolveLocalPath();
       if (path.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not download the file')),
+          const SnackBar(
+            content: Text('Could not download the file'),
+            duration: Duration(seconds: 3),
+          ),
         );
         return;
       }
@@ -631,7 +634,10 @@ class _AttachmentBubbleState extends State<AttachmentBubble> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open the file')),
+          const SnackBar(
+            content: Text('Could not open the file'),
+            duration: Duration(seconds: 3),
+          ),
         );
       }
     }
@@ -768,7 +774,10 @@ class _AttachmentBubbleState extends State<AttachmentBubble> {
                       Clipboard.setData(ClipboardData(text: _richCardText(a)));
                       Navigator.pop(ctx);
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('Copied to clipboard')),
+                        const SnackBar(
+                          content: Text('Copied to clipboard'),
+                          duration: Duration(seconds: 3),
+                        ),
                       );
                     },
                     icon: const Icon(Icons.copy_rounded, size: 18),

@@ -180,32 +180,65 @@ class _ParentLeavesTabState extends State<ParentLeavesTab> {
                   color: AppTheme.textSecondary(context),
                 ),
               ),
-              if (leave.reviewRemarks != null) ...[
-                const SizedBox(height: 10),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: AppTheme.surface(context),
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.comment_rounded, size: 14, color: Color(0xFF2DD4BF)),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          leave.reviewRemarks!,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: AppTheme.text(context),
+                if (leave.reviewRemarks != null) ...[
+                  const SizedBox(height: 10),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: AppTheme.surface(context),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.comment_rounded, size: 14, color: Color(0xFF2DD4BF)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            leave.reviewRemarks!,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AppTheme.text(context),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+                if (leave.status == LeaveStatus.pending) ...[
+                  const SizedBox(height: 10),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      onPressed: () async {
+                        final ok = await context
+                            .read<ParentController>()
+                            .cancelLeaveRequest(leave.id);
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              ok
+                                  ? 'Leave application cancelled'
+                                  : 'Could not cancel leave right now',
+                            ),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.close_rounded,
+                          size: 16, color: Color(0xFFEF4444)),
+                      label: const Text(
+                        'Cancel Request',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFFEF4444),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
             ],
           ),
         );

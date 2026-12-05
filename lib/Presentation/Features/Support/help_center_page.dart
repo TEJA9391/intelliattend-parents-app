@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Theme/app_theme.dart';
 import 'live_support_chat_page.dart';
 
@@ -37,6 +38,41 @@ class _HelpCenterPageState extends State<HelpCenterPage> {
       "answer": "Tap the ward pills (e.g. Aarav / Ananya) at the top of the Home or Profile tabs to toggle between your enrolled wards instantly."
     },
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadFaqs();
+  }
+
+  Future<void> _loadFaqs() async {
+    try {
+      final res = await ApiClient().dio.get('/api/v1/parent/support/faqs');
+      if (res.statusCode == 200) {
+        final raw = res.data is Map
+            ? (res.data['faqs'] ?? res.data['items'] ?? res.data['data'])
+            : res.data;
+        if (raw is List && mounted) {
+          final loaded = raw
+              .whereType<Map>()
+              .map((f) => {
+                    'question': (f['question'] ?? '').toString(),
+                    'answer': (f['answer'] ?? '').toString(),
+                  })
+              .where(
+                  (f) => f['question']!.isNotEmpty && f['answer']!.isNotEmpty)
+              .toList();
+          if (loaded.isNotEmpty) {
+            setState(() {
+              _faqs
+                ..clear()
+                ..addAll(loaded);
+            });
+          }
+        }
+      }
+    } catch (_) {}
+  }
 
   List<Map<String, String>> get _filteredFaqs {
     final query = _searchController.text.toLowerCase();

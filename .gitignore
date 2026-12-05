@@ -63,6 +63,11 @@ CLAUDE.md
 CONTRIBUTING.md
 .pre-commit-config.yaml
 
+# Keystores & release signing secrets (Security)
+android/key.properties
+*.jks
+*.keystore
+
 # Dev screenshots & helper scripts
 *.png
 install.bat

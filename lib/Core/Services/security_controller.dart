@@ -1,32 +1,26 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:flutter_timezone/flutter_timezone.dart';
-import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
 import 'package:intelli_attend_faculty/Core/Services/key_enrollment_service.dart';
 import 'package:intelli_attend_faculty/Services/permission_service.dart';
 import 'package:intelli_attend_faculty/Services/time_sync_service.dart';
+import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
 import 'package:intelli_attend_faculty/Services/persistence_service.dart';
-import 'package:intelli_attend_faculty/Services/faculty_service.dart';
 
 enum SecurityState { checking, permissionsMissing, authenticating, ready, compromised }
 
 class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
   static SecurityController? _instance;
-  final LocalAuthentication _auth = LocalAuthentication();
 
-  /// App starts UNLOCKED. Never blocks the UI after login.
-  /// Lock only activates when user enables biometric lock in Settings.
+  /// App stays unlocked (fingerprint/biometric app lock disabled).
   bool _isLocked = false;
   bool get isLocked => _isLocked;
 
-  bool _isAuthenticating = false;
+  final bool _isAuthenticating = false;
   bool get isAuthenticating => _isAuthenticating;
 
   bool _isCompromised = false;
@@ -35,7 +29,7 @@ class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
   String _violationReason = '';
   String get violationReason => _violationReason;
 
-  bool _bypassDetected = false;
+  final bool _bypassDetected = false;
   bool get bypassDetected => _bypassDetected;
 
   String? _deviceFingerprint;
@@ -45,9 +39,7 @@ class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
   AppLifecycleState _lifecycleState = WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed;
   AppLifecycleState get lifecycleState => _lifecycleState;
 
-  /// When true, lock on background and require biometric to unlock.
-  bool _biometricLockEnabled = false;
-  bool get biometricLockEnabled => _biometricLockEnabled;
+  bool get biometricLockEnabled => false;
 
   SecurityState get state {
     if (_isCompromised) return SecurityState.compromised;
@@ -78,55 +70,31 @@ class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
 
   SecurityController() {
     _instance = this;
-    _loadBiometricPreference();
+    _clearLegacyBiometricLock();
     _performInitialSecurityCheck();
     WidgetsBinding.instance.addObserver(this);
   }
 
-  bool _isCameraActive = false;
-
-  void setCameraActive(bool active) {
-    _isCameraActive = active;
-  }
-
-  Future<void> _loadBiometricPreference() async {
+  Future<void> _clearLegacyBiometricLock() async {
+    _isLocked = false;
     try {
       final prefs = await SharedPreferences.getInstance();
-      _biometricLockEnabled = prefs.getBool('biometric_lock_enabled') ?? false;
-      _safeNotify();
+      if (prefs.containsKey('biometric_lock_enabled')) {
+        await prefs.setBool('biometric_lock_enabled', false);
+      }
     } catch (_) {}
   }
 
-  /// Toggle biometric lock from Settings. Enabling requires biometric verification.
+  static Future<void> enableDefaultLockForVerifiedParent() async {}
+
   Future<void> setBiometricLockEnabled(bool enabled) async {
-    _biometricLockEnabled = enabled;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool('biometric_lock_enabled', enabled);
-    } catch (_) {}
-    if (!enabled && _isLocked) {
-      unlock();
-    }
+    await _clearLegacyBiometricLock();
     _safeNotify();
   }
 
-  /// Lifecycle — lock on background ONLY if biometric lock is enabled.
-  /// NEVER authenticate on resume.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _lifecycleState = state;
-
-    if (_isAuthenticating && state == AppLifecycleState.inactive) return;
-    if (_isCameraActive && state == AppLifecycleState.inactive) return;
-
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.hidden ||
-        (state == AppLifecycleState.inactive && !_isAuthenticating)) {
-      if (_biometricLockEnabled) {
-        debugPrint('🔒 Security: Biometric lock enabled. Locking on background.');
-        lock();
-      }
-    }
 
     if (state == AppLifecycleState.resumed) {
       HardwareService.clearCache();
@@ -138,109 +106,28 @@ class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _setLocked(bool locked) {
-    if (_isLocked == locked) return;
-    _isLocked = locked;
-    debugPrint('🔒 Security: Portal ${_isLocked ? "Locked" : "Unlocked"}.');
-  }
-
   void unlock() {
-    _setLocked(false);
-    _bypassDetected = false;
+    _isLocked = false;
     _safeNotify();
   }
 
-  void lock() {
-    _setLocked(true);
-    _bypassDetected = false;
-    _safeNotify();
-  }
+  void lock() {}
 
   static void resetAll() {
     final inst = _instance;
     if (inst == null) return;
-    inst._setLocked(true);
+    inst._isLocked = false;
     inst._isCompromised = false;
     inst._violationReason = '';
-    inst._bypassDetected = false;
     inst._initialCheckComplete = false;
     inst._checkPermissionsSilently();
     inst._safeNotify();
   }
 
-  /// Biometric authentication with 15s timeout.
-  /// Only called from explicit user actions: LockScreen tap, Settings toggle, protected actions.
-  /// Never called automatically on startup or resume.
   Future<bool> authenticate() async {
-    if (_isCompromised) return false;
-    if (!_isLocked) return true;
-    if (_isAuthenticating) return false;
-
-    _isAuthenticating = true;
+    _isLocked = false;
     _safeNotify();
-
-    try {
-      final bioResults = await Future.wait([
-        _auth.canCheckBiometrics,
-        _auth.isDeviceSupported(),
-      ]);
-      final bool canCheck = bioResults[0];
-      final bool isSupported = bioResults[1];
-
-      if (!canCheck || !isSupported) {
-        debugPrint('🔒 Security: Biometrics unavailable. Auto-unlocking.');
-        _isAuthenticating = false;
-        _setLocked(false);
-        _bypassDetected = false;
-        _safeNotify();
-        FacultyService.onAppResume();
-        return true;
-      }
-
-      final stopwatch = Stopwatch()..start();
-      final authFuture = _auth.authenticate(
-        localizedReason: 'Authenticate to access IntelliAttend',
-        options: const AuthenticationOptions(
-          stickyAuth: true,
-          biometricOnly: false,
-          useErrorDialogs: true,
-        ),
-      );
-
-      final bool didAuthenticate = await authFuture.timeout(
-        const Duration(seconds: 15),
-        onTimeout: () {
-          debugPrint('🔒 Security: Auth timed out after 15s.');
-          return false;
-        },
-      );
-      stopwatch.stop();
-      _isAuthenticating = false;
-
-      if (didAuthenticate) {
-        if (stopwatch.elapsedMilliseconds < 350) {
-          debugPrint('🔒 Security: Bypass Detected ($stopwatch.elapsedMilliseconds ms). Rejecting.');
-          _bypassDetected = true;
-          _setLocked(true);
-        } else {
-          _setLocked(false);
-          _bypassDetected = false;
-          debugPrint('🔒 Security: Identity Verified. App Unlocked.');
-          FacultyService.onAppResume();
-        }
-      } else {
-        _setLocked(true);
-      }
-
-      _safeNotify();
-      return didAuthenticate;
-    } catch (e) {
-      debugPrint('🔒 Security: Auth error: $e');
-      _isAuthenticating = false;
-      _bypassDetected = false;
-      _safeNotify();
-      return false;
-    }
+    return true;
   }
 
   void _safeNotify() {
@@ -351,18 +238,20 @@ class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
       if (user != null) {
         try {
           await ApiClient().dio.post(
-            '/api/v1/faculty/device/compromised',
+            '/api/v1/parent/device/compromised',
             options: Options(headers: {
               'Content-Type': 'application/json',
               'X-Device-ID': deviceId,
             }),
             data: {
-              'email': user.email,
               'device_id': deviceId,
               'reason': reason,
-              'monotonic_timestamp_ms': monotonic,
-              'nonce_or_pill_id': '${user.email}_${DateTime.now().millisecondsSinceEpoch}',
-              'signature': sig ?? '',
+              'details': {
+                'email': user.email,
+                'monotonic_timestamp_ms': monotonic,
+                'public_key': pub ?? '',
+                'signature': sig ?? '',
+              },
             },
           );
         } catch (_) {}
@@ -370,6 +259,16 @@ class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
           await FirebaseAuth.instance.signOut();
         } catch (_) {}
       }
+
+      // A compromised device must not keep cached child data, health records,
+      // JWTs or the Hive key. The overlay blocks the UI; this removes the data
+      // so a restart cannot reveal it.
+      try {
+        await PersistenceService().clearAllData();
+      } catch (_) {}
+      try {
+        await ParentSecureStorage.clearAll();
+      } catch (_) {}
 
       await HardwareService.deleteKeyPair();
       await KeyEnrollmentService.revoke();

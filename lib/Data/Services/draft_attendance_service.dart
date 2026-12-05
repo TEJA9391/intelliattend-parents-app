@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:hive/hive.dart';
 import 'package:intelli_attend_faculty/Data/Models/QuickActions/attendance_record.dart';
+import 'package:intelli_attend_faculty/Services/persistence_service.dart';
 
 class DraftAttendance {
   final String key;
@@ -61,7 +62,7 @@ class DraftAttendanceService {
   Box? _box;
 
   Future<Box> get box async {
-    _box ??= await Hive.openBox(_boxName);
+    _box ??= await PersistenceService.openSecureBox(_boxName);
     return _box!;
   }
 

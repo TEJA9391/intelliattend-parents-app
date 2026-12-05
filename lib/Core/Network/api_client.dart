@@ -1,12 +1,10 @@
-import 'dart:io';
-
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:crypto/crypto.dart';
 import 'Interceptors/security_interceptor.dart';
 import 'Interceptors/auth_interceptor.dart';
+import 'certificate_pinning.dart';
 
 class ApiClient {
   static final ApiClient _instance = ApiClient._internal();
@@ -17,10 +15,6 @@ class ApiClient {
   ApiClient._internal();
 
   static const _defaultBaseUrl = 'https://api-dev.balaseetharamanjaneyulu.com';
-  static final List<String> _pinnedFingerprints = _readEnv('PINNED_CERT_FINGERPRINTS', '')
-      .split(',')
-      .where((s) => s.trim().isNotEmpty)
-      .toList(growable: false);
 
   String _baseUrl = '';
   String get baseUrl => _baseUrl;
@@ -31,6 +25,25 @@ class ApiClient {
     if (_baseUrl.isNotEmpty) return;
 
     _baseUrl = customBaseUrl ?? dotenv.env['API_BASE_URL'] ?? _defaultBaseUrl;
+    if (kReleaseMode && _baseUrl.startsWith('http://')) {
+      _baseUrl = _baseUrl.replaceFirst('http://', 'https://');
+    }
+
+    if (kReleaseMode) {
+      // A release build without a pinned origin or without a pin would
+      // silently disable MITM protection. Refuse to start instead.
+      final parsedHost = Uri.tryParse(_baseUrl)?.host.toLowerCase();
+      final expectedHost = CertificatePinning.pinnedHost;
+      if (!_baseUrl.startsWith('https://') ||
+          expectedHost == null ||
+          parsedHost != expectedHost ||
+          !CertificatePinning.hasPins) {
+        throw StateError(
+          'Release configuration error: API_BASE_URL must be HTTPS and match '
+          'PINNED_API_HOST, and PINNED_CERT_FINGERPRINTS must be set.',
+        );
+      }
+    }
 
     dio = Dio(
       BaseOptions(
@@ -43,70 +56,68 @@ class ApiClient {
 
     _setupCertPinning();
 
-    dio.interceptors.add(RetryInterceptor());
+    dio.interceptors.add(RetryInterceptor(dio));
     dio.interceptors.add(AuthInterceptor(dio));
     dio.interceptors.add(SecurityInterceptor());
 
-    if (!kReleaseMode) {
+    if (kDebugMode) {
       dio.interceptors.add(LogInterceptor(
-        requestHeader: true, requestBody: true, responseBody: true, error: true,
+        requestHeader: false, requestBody: true, responseBody: true, error: true,
       ));
     }
   }
 
   void _setupCertPinning() {
     try {
-      if (dio.httpClientAdapter is IOHttpClientAdapter) {
-        final adapter = dio.httpClientAdapter as IOHttpClientAdapter;
-        adapter.createHttpClient = _createPinningClient;
+      final adapter = dio.httpClientAdapter;
+      if (adapter is IOHttpClientAdapter) {
+        // Unlike `badCertificateCallback`, `validateCertificate` runs for
+        // every TLS handshake, including otherwise-valid public certificates.
+        // This is what makes the pin an actual pin rather than a fallback.
+        adapter.validateCertificate = CertificatePinning.validate;
+        adapter.createHttpClient = CertificatePinning.createHttpClient;
+      } else if (kReleaseMode) {
+        throw StateError('No certificate-pinning-capable HTTP adapter.');
       }
     } catch (e) {
+      if (kReleaseMode) rethrow;
       debugPrint('[CertPinning] Setup skipped ($e)');
     }
   }
 
-  HttpClient _createPinningClient() {
-    final client = HttpClient();
-    client.badCertificateCallback =
-        (X509Certificate cert, String host, int port) {
-      if (_pinnedFingerprints.isEmpty) {
-        return kDebugMode;
-      }
-      return _verifyPinnedFingerprint(cert, host);
-    };
-    return client;
-  }
-
-  bool _verifyPinnedFingerprint(X509Certificate cert, String host) {
-    try {
-      final hash = sha256.convert(cert.der).toString();
-      final matched = _pinnedFingerprints.any((f) => hash == f.trim());
-      if (!matched && kDebugMode) {
-        debugPrint('[CertPinning] No matching fingerprint for $host');
-        debugPrint('[CertPinning]   Got: $hash');
-      }
-      return matched;
-    } catch (e) {
-      debugPrint('[CertPinning] Error: $e');
-      return false;
-    }
-  }
-
   void updateBaseUrl(String newUrl) {
-    _baseUrl = newUrl;
-    if (dio.options.baseUrl != newUrl) {
-      dio.options.baseUrl = newUrl;
+    var effective = newUrl.trim();
+    if (effective.isEmpty) return;
+    if (kReleaseMode && effective.startsWith('http://')) {
+      effective = effective.replaceFirst('http://', 'https://');
+    }
+
+    // Never let a runtime setting (or remote config) redirect bearer tokens
+    // to a host that is not the certificate-pinned API origin.
+    final pinnedHost = CertificatePinning.pinnedHost;
+    if (kReleaseMode && pinnedHost != null) {
+      final host = Uri.tryParse(effective)?.host.toLowerCase();
+      if (host != pinnedHost) {
+        throw ArgumentError(
+          'API host override is not permitted in release builds.',
+        );
+      }
+    }
+
+    _baseUrl = effective;
+    if (dio.options.baseUrl != effective) {
+      dio.options.baseUrl = effective;
     }
   }
 
-  static String _readEnv(String key, String fallback) {
-    return dotenv.env[key] ?? fallback;
-  }
 }
 
 
 class RetryInterceptor extends Interceptor {
+  final Dio _dio;
   static const _maxRetries = 2;
+
+  RetryInterceptor(this._dio);
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
@@ -122,7 +133,7 @@ class RetryInterceptor extends Interceptor {
       await Future.delayed(Duration(seconds: (retries + 1) * 2));
       err.requestOptions.extra['retry_count'] = retries + 1;
       try {
-        final response = await Dio().fetch(err.requestOptions);
+        final response = await _dio.fetch(err.requestOptions);
         return handler.resolve(response);
       } catch (_) {}
     }

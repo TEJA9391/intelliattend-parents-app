@@ -1,0 +1,359 @@
+import 'dart:convert';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:intelli_attend_faculty/Core/Network/certificate_pinning.dart';
+import 'package:intelli_attend_faculty/Core/config/app_config.dart';
+import 'package:intelli_attend_faculty/Core/Models/websocket_event.dart';
+import 'package:intelli_attend_faculty/Presentation/Features/Parent/Models/parent_models.dart';
+import 'package:intelli_attend_faculty/Services/app_update_service.dart';
+import 'package:intelli_attend_faculty/Services/fee_payment_service.dart';
+import 'package:intelli_attend_faculty/Services/gate_pass_token_service.dart';
+
+void main() {
+  setUpAll(() {
+    // Pin/web-socket helpers read build-time dotenv values. Initialize an
+    // empty environment so the pure URL/validation logic is testable.
+    dotenv.testLoad(fileInput: '');
+  });
+
+  group('FeePaymentService URI & Redirect Validation', () {
+    test('accepts official app scheme and exact/subdomain HTTPS hosts', () {
+      expect(
+        FeePaymentService.isTrustedPaymentCallbackUri(
+          Uri.parse('intelliattend://payment-callback?status=success&fee_id=f1'),
+        ),
+        isTrue,
+      );
+      expect(
+        FeePaymentService.isTrustedPaymentCallbackUri(
+          Uri.parse('https://intelliattend.com/payment-callback?status=paid'),
+        ),
+        isTrue,
+      );
+      expect(
+        FeePaymentService.isTrustedPaymentCallbackUri(
+          Uri.parse('https://pay.intelliattend.com/payment/complete'),
+        ),
+        isTrue,
+      );
+    });
+
+    test('rejects cleartext HTTP and spoofed hostnames', () {
+      expect(
+        FeePaymentService.isTrustedPaymentCallbackUri(
+          Uri.parse('http://intelliattend.com/payment-callback?status=success'),
+        ),
+        isFalse,
+      );
+      expect(
+        FeePaymentService.isTrustedPaymentCallbackUri(
+          Uri.parse('https://evil-intelliattend.com/payment-callback'),
+        ),
+        isFalse,
+      );
+      expect(
+        FeePaymentService.isTrustedPaymentCallbackUri(
+          Uri.parse('https://intelliattend.com.attacker.org/payment-callback'),
+        ),
+        isFalse,
+      );
+      expect(
+        FeePaymentService.isTrustedPaymentCallbackUri(
+          Uri.parse('https://intelliattend.com/profile'),
+        ),
+        isFalse,
+      );
+    });
+
+    test('sanitizeTrustedUrl enforces HTTPS and allowed hosts', () {
+      expect(
+        FeePaymentService.sanitizeTrustedUrl(
+          'https://intelliattend.com/receipts/rec-1.pdf',
+        ),
+        'https://intelliattend.com/receipts/rec-1.pdf',
+      );
+      expect(
+        FeePaymentService.sanitizeTrustedUrl(
+          'https://api.intelliattend.app/api/v1/receipt.pdf',
+        ),
+        'https://api.intelliattend.app/api/v1/receipt.pdf',
+      );
+      expect(
+        FeePaymentService.sanitizeTrustedUrl('http://intelliattend.com/rec.pdf'),
+        isNull,
+      );
+      expect(
+        FeePaymentService.sanitizeTrustedUrl('javascript:alert(1)'),
+        isNull,
+      );
+      expect(
+        FeePaymentService.sanitizeTrustedUrl('https://attacker.com/rec.pdf'),
+        isNull,
+      );
+    });
+  });
+
+  group('GatePassTokenService Signing & Expiry Verification', () {
+    const child = ChildProfile(
+      id: 'child_1',
+      name: 'Aarav Boora',
+      rollNumber: '14',
+      program: 'Class 10',
+      semester: 'Section A',
+      avatarUrl: 'preset:aarav',
+      bloodGroup: 'O+ve',
+      mentorName: 'Mrs. Sunita Sharma',
+      mentorPhone: '+91 98450 12345',
+      overallAttendance: 94.6,
+    );
+    final testKey = utf8.encode('test-device-gate-pass-key-32-bytes!');
+
+    Map<String, dynamic> makeValidPayload({
+      required int iat,
+      required int exp,
+      String nonce = '0123456789abcdef',
+    }) {
+      final gatePassId = GatePassTokenService.resolveGatePassId(child);
+      final mac = GatePassTokenService.computeHmac(
+        gatePassId: gatePassId,
+        studentId: child.id,
+        rollNumber: child.rollNumber,
+        iat: iat,
+        exp: exp,
+        nonce: nonce,
+        keyBytes: testKey,
+      );
+      return {
+        'v': 2,
+        'id': gatePassId,
+        'student_id': child.id,
+        'roll_number': child.rollNumber,
+        'pass': 'CAMPUS_GATE_PASS',
+        'iat': iat,
+        'exp': exp,
+        'nonce': nonce,
+        'hmac': mac,
+      };
+    }
+
+    test('verifies untampered payload within validity window', () {
+      const iat = 1796000000;
+      const exp = iat + 86400;
+      final payload = makeValidPayload(iat: iat, exp: exp);
+
+      expect(
+        GatePassTokenService.verifyPayload(
+          payload: payload,
+          keyBytes: testKey,
+          nowEpochSec: iat + 60,
+        ),
+        isTrue,
+      );
+    });
+
+    test('rejects expired gate pass', () {
+      const iat = 1796000000;
+      const exp = iat + 86400;
+      final payload = makeValidPayload(iat: iat, exp: exp);
+
+      expect(
+        GatePassTokenService.verifyPayload(
+          payload: payload,
+          keyBytes: testKey,
+          nowEpochSec: exp,
+        ),
+        isFalse,
+      );
+      expect(
+        GatePassTokenService.verifyPayload(
+          payload: payload,
+          keyBytes: testKey,
+          nowEpochSec: exp + 100,
+        ),
+        isFalse,
+      );
+    });
+
+    test('rejects tampered fields and wrong HMAC key', () {
+      const iat = 1796000000;
+      const exp = iat + 86400;
+      final payload = makeValidPayload(iat: iat, exp: exp);
+
+      final tamperedStudent = Map<String, dynamic>.from(payload)
+        ..['student_id'] = 'child_99';
+      expect(
+        GatePassTokenService.verifyPayload(
+          payload: tamperedStudent,
+          keyBytes: testKey,
+          nowEpochSec: iat + 60,
+        ),
+        isFalse,
+      );
+
+      final tamperedExpiry = Map<String, dynamic>.from(payload)
+        ..['exp'] = exp + 999999;
+      expect(
+        GatePassTokenService.verifyPayload(
+          payload: tamperedExpiry,
+          keyBytes: testKey,
+          nowEpochSec: iat + 60,
+        ),
+        isFalse,
+      );
+
+      final wrongKey = utf8.encode('different-attacker-key-value-here');
+      expect(
+        GatePassTokenService.verifyPayload(
+          payload: payload,
+          keyBytes: wrongKey,
+          nowEpochSec: iat + 60,
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('Parent API Contract Parsing', () {
+    test('ChildProfile.fromJson parses nested mentor and class/section fields', () {
+      final child = ChildProfile.fromJson({
+        'id': 'stu_1',
+        'name': 'Aarav Boora',
+        'roll_number': '14',
+        'class_name': 'Class 10',
+        'section': 'Section A',
+        'overall_attendance': 94.6,
+        'mentor': {
+          'id': 'm_1',
+          'name': 'Mrs. Sunita Sharma',
+          'phone': '+91 98450 12345',
+        },
+      });
+      expect(child.id, 'stu_1');
+      expect(child.program, 'Class 10');
+      expect(child.semester, 'Section A');
+      expect(child.mentorName, 'Mrs. Sunita Sharma');
+      expect(child.mentorPhone, '+91 98450 12345');
+    });
+
+    test('PeriodAttendance.fromJson derives timeMarked from check_in_time and method', () {
+      final period = PeriodAttendance.fromJson({
+        'period_number': 'Period 1',
+        'subject_name': 'Mathematics',
+        'subject_code': 'MTH-10',
+        'start_time': '09:00 AM',
+        'end_time': '09:45 AM',
+        'room': '10-A',
+        'faculty_name': 'Mrs. Sunita Sharma',
+        'status': 'present',
+        'check_in_method': 'RFID Gate',
+        'check_in_time': '09:02 AM',
+      });
+      expect(period.status, PeriodStatus.present);
+      expect(period.timeMarked, '09:02 AM via RFID Gate');
+    });
+
+    test('WebSocketEvent.fromJson maps parent real-time event types', () {
+      expect(
+        WebSocketEvent.fromJson({'type': 'bus_transit_update'}).type,
+        WsEventType.busTransitUpdate,
+      );
+      expect(
+        WebSocketEvent.fromJson({'type': 'gate_scan_alert'}).type,
+        WsEventType.gateScanAlert,
+      );
+      expect(
+        WebSocketEvent.fromJson({'type': 'attendance_alert'}).type,
+        WsEventType.attendanceAlert,
+      );
+      expect(
+        WebSocketEvent.fromJson({'type': 'leave_status_updated'}).type,
+        WsEventType.leaveStatusUpdated,
+      );
+      expect(
+        WebSocketEvent.fromJson({'notification_type': 'broadcast'}).type,
+        WsEventType.parentNotification,
+      );
+    });
+  });
+
+  group('Password Policy', () {
+    test('rejects short, letter-only, and number-only passwords', () {
+      expect(AppConfig.validateNewPassword('short1'), isNotNull);
+      expect(AppConfig.validateNewPassword('onlyletters'), isNotNull);
+      expect(AppConfig.validateNewPassword('1234567890'), isNotNull);
+    });
+
+    test('accepts 10+ characters with a letter and a number', () {
+      expect(AppConfig.validateNewPassword('Parent2026!'), isNull);
+      expect(AppConfig.validateNewPassword('a123456789'), isNull);
+    });
+  });
+
+  group('WebSocket URL Sanitization', () {
+    test('appends the ticket to relative paths', () {
+      final url = CertificatePinning.buildWebSocketUrl(
+        apiBaseUrl: 'https://api.example.com',
+        wsPath: '/ws',
+        ticket: 'tkt_123',
+      );
+      expect(url, 'wss://api.example.com/ws?ticket=tkt_123');
+    });
+
+    test('rejects cross-origin absolute WebSocket URLs', () {
+      expect(
+        () => CertificatePinning.buildWebSocketUrl(
+          apiBaseUrl: 'https://api.example.com',
+          wsPath: 'wss://evil.example.com/ws',
+          ticket: 'tkt_123',
+        ),
+        throwsA(isA<StateError>()),
+      );
+    });
+
+    test('rejects cleartext WebSocket scheme', () {
+      expect(
+        () => CertificatePinning.buildWebSocketUrl(
+          apiBaseUrl: 'https://api.example.com',
+          wsPath: 'ws://api.example.com/ws',
+          ticket: 'tkt_123',
+        ),
+        throwsA(isA<StateError>()),
+      );
+    });
+  });
+
+  group('OTA Update URL Validation', () {
+    test('accepts trusted HTTPS release origins and rejects untrusted/HTTP URLs', () {
+      expect(
+        AppUpdateService.isTrustedUpdateDownloadUrl(
+          'https://github.com/TEJA9391/intelliattend-parents-app/releases/download/v2.4.0/app-release.apk',
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isTrustedUpdateDownloadUrl(
+          'https://objects.githubusercontent.com/github-production-release-asset/app-release.apk',
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isTrustedUpdateDownloadUrl(
+          'https://api.intelliattend.app/releases/parent.apk',
+        ),
+        isTrue,
+      );
+      expect(
+        AppUpdateService.isTrustedUpdateDownloadUrl(
+          'http://github.com/TEJA9391/intelliattend-parents-app/releases/app-release.apk',
+        ),
+        isFalse,
+      );
+      expect(
+        AppUpdateService.isTrustedUpdateDownloadUrl(
+          'https://evil.example.com/app-release.apk',
+        ),
+        isFalse,
+      );
+    });
+  });
+}

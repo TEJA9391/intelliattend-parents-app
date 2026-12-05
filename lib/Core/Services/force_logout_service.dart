@@ -1,8 +1,11 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:intelli_attend_faculty/Services/persistence_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
 import 'package:intelli_attend_faculty/Services/faculty_service.dart';
-import 'package:intelli_attend_faculty/Core/Services/security_controller.dart';
+import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
+import 'package:intelli_attend_faculty/Services/persistence_service.dart';
+import 'package:intelli_attend_faculty/Services/websocket_service.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Auth/login_screen.dart';
 
 /// Reasons the server may force-eject this client. Mirrors the Student app
@@ -40,11 +43,68 @@ class ForceLogoutService {
     _navigatorContext = context;
   }
 
+  /// Performs a fail-closed teardown of the local session.
+  ///
+  /// This is the single choke point for server-side revocation, device
+  /// mismatch, account suspension, security violations and mandatory updates.
+  /// It must never silently no-op: if cleanup fails we still navigate away and
+  /// leave the app on the unauthenticated gate.
   Future<void> execute({
     required ForceLogoutReason reason,
     String? message,
   }) async {
-    debugPrint('ForceLogout bypassed — authentication is removed for Watchman App');
+    if (_isExecuting) return;
+    _isExecuting = true;
+
+    final notice = (message == null || message.trim().isEmpty)
+        ? _defaultMessage(reason)
+        : message.trim();
+
+    try {
+      // 1. Stop realtime traffic first so queued callbacks cannot repopulate
+      //    state while we are wiping it.
+      try {
+        WebSocketService().disconnect();
+      } catch (_) {}
+
+      // 2. Revoke the Firebase session. Server-issued parent tokens are cleared
+      //    by ParentSecureStorage below.
+      try {
+        await FirebaseAuth.instance.signOut();
+      } catch (_) {}
+
+      // 3. Wipe encrypted and plaintext persistence, including the Hive
+      //    encryption key, JWTs, cached children, health records and drafts.
+      try {
+        await PersistenceService.clearBackendToken();
+      } catch (_) {}
+      try {
+        await PersistenceService().clearAllData();
+      } catch (_) {}
+      try {
+        await ParentSecureStorage.clearAll();
+      } catch (_) {}
+      try {
+        await FacultyService.resetToDefaults();
+      } catch (_) {}
+
+      // 4. Remove the hardware-bound signing key. A revoked or compromised
+      //    device must re-enroll before it can sign requests again.
+      try {
+        await HardwareService.deleteKeyPair();
+      } catch (_) {}
+
+      // 5. Remove the local login flag explicitly in case prefs.clear() was
+      //    partially blocked by the platform.
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.remove('is_logged_in');
+      } catch (_) {}
+
+      _navigateToLogin(notice);
+    } finally {
+      _isExecuting = false;
+    }
   }
 
   String _defaultMessage(ForceLogoutReason reason) {
@@ -67,17 +127,42 @@ class ForceLogoutService {
   }
 
   void _navigateToLogin(String message) {
-    if (_navigatorContext == null || !_navigatorContext!.mounted) {
+    final ctx = _navigatorContext;
+    if (ctx == null || !ctx.mounted) {
       debugPrint('⚠️ ForceLogoutService: No navigator context, cannot redirect to login');
       return;
     }
 
-    Navigator.of(_navigatorContext!, rootNavigator: true).pushAndRemoveUntil(
-      MaterialPageRoute(
-        builder: (_) => LoginScreen(initialError: message),
-        settings: const RouteSettings(name: 'LoginScreen'),
-      ),
-      (route) => false,
-    );
+    try {
+      // `/login` rebuilds UnifiedAuthGate, which re-runs the authenticated
+      // boot sequence and cannot be bypassed with a back gesture.
+      Navigator.of(ctx, rootNavigator: true).pushNamedAndRemoveUntil(
+        '/login',
+        (route) => false,
+      );
+    } catch (_) {
+      Navigator.of(ctx, rootNavigator: true).pushAndRemoveUntil(
+        MaterialPageRoute(
+          builder: (_) => LoginScreen(initialError: message),
+          settings: const RouteSettings(name: 'LoginScreen'),
+        ),
+        (route) => false,
+      );
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!ctx.mounted) return;
+      final messenger = ScaffoldMessenger.maybeOf(ctx);
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(message),
+            backgroundColor: const Color(0xFFEF4444),
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 5),
+          ),
+        );
+    });
   }
 }

@@ -106,10 +106,6 @@ class FacultyService {
         profile.value = FacultyProfile.fromJson(Map<String, dynamic>.from(profileData));
         // Read the persisted is_registered flag — never assume true from cache alone.
         isRegistered.value = (PersistenceService.facultyBox.get('is_registered') as bool?) == true;
-        // Mark user as logged in for SecurityOverlay gate
-        if (PersistenceService.isInitialized) {
-          PersistenceService.prefs.setBool('is_logged_in', true);
-        }
         debugPrint("📦 FACULTY SERVICE: Profile loaded from CACHE. Registered: ${isRegistered.value}");
       }
 
@@ -136,34 +132,17 @@ class FacultyService {
     ensureDefaultProfile();
   }
 
+  /// Historically this injected a hard-coded "Watchman" profile and set both
+  /// `isRegistered` and `is_logged_in` to true, which turned the legacy faculty
+  /// screen into an authentication bypass. It now only marks the service as
+  /// initialized; profiles must come from a server response or an explicit
+  /// sign-in.
   static void ensureDefaultProfile() {
-    if (profile.value == null ||
-        profile.value?.name == 'Faculty User' ||
-        profile.value?.name == 'M. Sai Krishna Murthy') {
-      final defaultProf = FacultyProfile(
-        name: 'Watchman',
-        department: 'Campus Security & Safety',
-        designation: 'Security Officer',
-        email: 'watchman@mrcet.intelliattend.com',
-        facultyId: 'WATCHMAN_01',
-      );
-      profile.value = defaultProf;
-      try {
-        if (PersistenceService.isInitialized) {
-          PersistenceService.facultyBox.put('profile', defaultProf.toJson());
-        }
-      } catch (_) {}
-    }
-    isRegistered.value = true;
     _isLoaded = true;
-    try {
-      if (PersistenceService.isInitialized) {
-        PersistenceService.prefs.setBool('is_logged_in', true);
-      }
-    } catch (_) {}
   }
 
   static Future<void> load() async {
+    loadFromCache();
     ensureDefaultProfile();
   }
 
@@ -208,8 +187,66 @@ class FacultyService {
   /// 3. If authenticated → load profile, set isRegistered = true
   /// 4. If pending/not_found → set isRegistered = false, route to registration
   static Future<String?> executeAuthFlow(IAuthRepository authRepo) async {
-    ensureDefaultProfile();
-    return null;
+    final user = authRepo.getCurrentUser();
+    if (user == null) {
+      return 'Your sign-in session could not be established. Please try again.';
+    }
+
+    try {
+      // The server is the only authority on whether this account is active,
+      // registered and bound to this device. No local flag may short-circuit
+      // this sequence.
+      final status = await authRepo.checkAuthStatus();
+
+      if (status.role != null && status.role!.trim().isNotEmpty) {
+        final role = status.role!.trim().toLowerCase();
+        if (role != 'parent' && role != 'faculty') {
+          return 'This account is not authorized for this app.';
+        }
+      }
+
+      if (!status.isActive) {
+        clear();
+        isRegistered.value = false;
+        try {
+          if (PersistenceService.isInitialized) {
+            await PersistenceService.facultyBox.put('is_registered', false);
+          }
+        } catch (_) {}
+        // Pending / not-found accounts still need the registration flow; the
+        // caller decides based on `isRegistered`, but never gets a session.
+        return null;
+      }
+
+      final deviceInfo = await _buildDeviceInfoPayload();
+      final session = await authRepo.verifySession(deviceInfo);
+
+      if (session.isDeviceMismatch) {
+        clear();
+        return 'This account is bound to a different device. Contact your administrator.';
+      }
+      if (session.isDeviceMissing || session.isRegistrationRequired) {
+        clear();
+        isRegistered.value = false;
+        return null;
+      }
+      if (!session.isAuthenticated) {
+        clear();
+        return session.message?.trim().isNotEmpty == true
+            ? session.message!.trim()
+            : 'The server could not verify this session. Please sign in again.';
+      }
+
+      await _loadFromAuthStatus(status);
+      return null;
+    } catch (e) {
+      // Fail closed: a failed status/session check must never be treated as a
+      // successful login.
+      debugPrint('[FacultyAuth] Session verification failed: $e');
+      clear();
+      isRegistered.value = false;
+      return 'Unable to verify your session with the server. Check your connection and try again.';
+    }
   }
 
   static Future<DeviceInfoPayload> _buildDeviceInfoPayload() async {
@@ -238,6 +275,10 @@ class FacultyService {
   }
 
   static Future<String?> _loadFromAuthStatus(AuthStatusResponse authStatus) async {
+    if (!authStatus.isActive) {
+      isRegistered.value = false;
+      return 'Account is not active.';
+    }
     isRegistered.value = true;
     final user = _safeCurrentUser;
     final email = user?.email ?? '';

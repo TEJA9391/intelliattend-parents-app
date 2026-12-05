@@ -38,6 +38,7 @@ import 'package:intelli_attend_faculty/Presentation/Features/Messaging/Widgets/m
 import 'package:intelli_attend_faculty/Presentation/Features/Messaging/Widgets/message_context_bar.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Messaging/Widgets/peer_avatar.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Messaging/Widgets/typing_indicator.dart';
+import 'package:intelli_attend_faculty/Presentation/Widgets/app_snack_bar.dart';
 
 /// The 1:1 chat screen: header with presence + call buttons, the message
 /// list with date separators and tails, and the composer.
@@ -274,7 +275,8 @@ class _ChatScreenState extends State<ChatScreen> {
         child: Consumer<ChatScreenController>(
           builder: (context, controller, _) {
             return Scaffold(
-              backgroundColor: AppTheme.bg(context),
+              extendBody: true,
+              backgroundColor: Colors.transparent,
               appBar: _buildAppBar(context, controller),
             body: Stack(
               children: [
@@ -406,6 +408,7 @@ class _ChatScreenState extends State<ChatScreen> {
         icon: Icons.more_horiz_rounded,
         iconSize: 13,
         color: accent,
+        iconColor: defaultColor,
         text: 'Typing…',
       );
     }
@@ -414,6 +417,7 @@ class _ChatScreenState extends State<ChatScreen> {
         icon: Icons.mic_rounded,
         iconSize: 11,
         color: AppTheme.errorRed,
+        iconColor: defaultColor,
         text: 'Recording audio…',
       );
     }
@@ -423,6 +427,7 @@ class _ChatScreenState extends State<ChatScreen> {
         icon: Icons.circle,
         iconSize: 7,
         color: AppTheme.greenOnline,
+        iconColor: defaultColor,
         text: 'Online',
       );
     }
@@ -807,9 +812,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _exportChat(BuildContext context, ChatScreenController controller) async {
     final text = await controller.exportChat('text');
     if (text == null || text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Nothing to export yet')),
-      );
+      AppSnackBar.showInfo(context, 'Nothing to export yet');
       return;
     }
     await Share.share(text);
@@ -848,8 +851,9 @@ class _ChatScreenState extends State<ChatScreen> {
     await controller.cache.setBlocked(widget.conversation.id, blocked);
     controller.repository.setBlocked(widget.conversation.id, blocked);
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(blocked ? 'Contact blocked' : 'Contact unblocked')),
+      AppSnackBar.showInfo(
+        context,
+        blocked ? 'Contact blocked' : 'Contact unblocked',
       );
     }
   }
@@ -885,9 +889,7 @@ class _ChatScreenState extends State<ChatScreen> {
     if (reason == null) return;
     controller.repository.reportConversation(widget.conversation.id, reason);
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Thank you, your report was submitted')),
-      );
+      AppSnackBar.showSuccess(context, 'Thank you, your report was submitted');
     }
   }
 
@@ -985,7 +987,7 @@ class _ChatScreenState extends State<ChatScreen> {
         ),
         IconButton(
           tooltip: 'Delete',
-          icon: Icon(Icons.delete_outline_rounded, color: AppTheme.errorRed),
+          icon: Icon(Icons.delete_outline_rounded, color: AppTheme.text(context)),
           onPressed: () => _deleteSelected(context, controller),
         ),
       ],
@@ -996,9 +998,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final text = controller.selectedMessages.map((m) => m.contentSummary).join('\n\n');
     await Clipboard.setData(ClipboardData(text: text));
     controller.exitSelection();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Copied to clipboard')),
-    );
+    AppSnackBar.showSuccess(context, 'Copied to clipboard', icon: Icons.copy_rounded);
   }
 
   void _starSelected(ChatScreenController controller) {
@@ -1045,14 +1045,12 @@ class _ChatScreenState extends State<ChatScreen> {
     final first = controller.selectedMessages.firstOrNull;
     if (first != null) {
       await controller.deleteMessage(first, forEveryone: forEveryone);
-      ScaffoldMessenger.of(context)
-        ..clearSnackBars()
-        ..showSnackBar(
-          SnackBar(
-            content: const Text('Messages deleted'),
-            action: SnackBarAction(label: 'UNDO', onPressed: controller.undoDelete),
-          ),
-        );
+      AppSnackBar.showInfo(
+        context,
+        'Messages deleted',
+        icon: Icons.delete_outline_rounded,
+        action: SnackBarAction(label: 'UNDO', onPressed: controller.undoDelete),
+      );
     }
   }
 
@@ -1076,7 +1074,7 @@ class _ChatScreenState extends State<ChatScreen> {
           child: Row(
             children: [
               Icon(Icons.push_pin_rounded,
-                  size: 16, color: AppTheme.primary(context)),
+                  size: 16, color: AppTheme.textSecondary(context)),
               const SizedBox(width: 8),
               Expanded(
                 child: Column(
@@ -1527,9 +1525,7 @@ class _ChatScreenState extends State<ChatScreen> {
       case MessageActions.copy:
         await MessageActionSheet.copyToClipboard(message);
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Copied')),
-        );
+        AppSnackBar.showSuccess(context, 'Copied', icon: Icons.copy_rounded);
       case MessageActions.forward:
         _closeContextBar();
         Navigator.of(context).push(
@@ -1556,13 +1552,9 @@ class _ChatScreenState extends State<ChatScreen> {
         final translated = await controller.translateMessage(message);
         if (!mounted) return;
         if (translated != null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Translated: $translated')),
-          );
+          AppSnackBar.showInfo(context, 'Translated: $translated');
         } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Translation is not available right now')),
-          );
+          AppSnackBar.showWarning(context, 'Translation is not available right now');
         }
       case MessageActions.select:
         controller.enterSelection(message);
@@ -1696,14 +1688,12 @@ class _ChatScreenState extends State<ChatScreen> {
     );
     if (forEveryone == null) return;
     await controller.deleteMessage(message, forEveryone: forEveryone);
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: const Text('Message deleted'),
-          action: SnackBarAction(label: 'UNDO', onPressed: controller.undoDelete),
-        ),
-      );
+    AppSnackBar.showInfo(
+      context,
+      'Message deleted',
+      icon: Icons.delete_outline_rounded,
+      action: SnackBarAction(label: 'UNDO', onPressed: controller.undoDelete),
+    );
   }
 
   Future<void> _saveAttachment(BuildContext context, ChatAttachment attachment) async {
@@ -1712,9 +1702,7 @@ class _ChatScreenState extends State<ChatScreen> {
     String? path = local;
     if (path == null || !File(path).existsSync()) {
       if (remote == null) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Downloading attachment…')),
-      );
+      AppSnackBar.showInfo(context, 'Downloading attachment…');
       try {
         final dir = await getTemporaryDirectory();
         var name = attachment.name.isNotEmpty
@@ -1728,9 +1716,7 @@ class _ChatScreenState extends State<ChatScreen> {
         path = file.path;
       } catch (e) {
         if (!context.mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Download failed: $e')),
-        );
+        AppSnackBar.showError(context, 'Download failed: $e');
         return;
       }
     }
@@ -1946,7 +1932,8 @@ class _EmptyChatState extends State<_EmptyChat>
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Icon(Icons.lock_rounded, size: 13, color: accent),
+                    Icon(Icons.lock_rounded,
+                        size: 13, color: AppTheme.textSecondary(context)),
                     const SizedBox(width: 6),
                     Text('Messages are securely transmitted',
                         style: GoogleFonts.inter(
@@ -2163,7 +2150,8 @@ class _DocumentList extends StatelessWidget {
         final m = docs[i];
         final a = m.attachments.isNotEmpty ? m.attachments.first : null;
         return ListTile(
-          leading: Icon(Icons.insert_drive_file_rounded, color: AppTheme.primary(context)),
+          leading: Icon(Icons.insert_drive_file_rounded,
+              color: AppTheme.textSecondary(context)),
           title: Text(a?.name ?? m.contentSummary,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -2196,9 +2184,7 @@ class _DocumentList extends StatelessWidget {
       await OpenFilex.open(file.path);
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open the file')),
-        );
+        AppSnackBar.showError(context, 'Could not open the file');
       }
     }
   }
@@ -2221,7 +2207,7 @@ class _LinkList extends StatelessWidget {
         final m = links[i];
         final url = RegExp(r'(https?://[^\s]+)').firstMatch(m.text)?.group(1) ?? '';
         return ListTile(
-          leading: Icon(Icons.link_rounded, color: AppTheme.primary(context)),
+          leading: Icon(Icons.link_rounded, color: AppTheme.textSecondary(context)),
           title: Text(url,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -2269,12 +2255,14 @@ class _PresenceLine extends StatelessWidget {
   final Color color;
   final IconData? icon;
   final double iconSize;
+  final Color? iconColor;
 
   const _PresenceLine({
     required this.text,
     required this.color,
     this.icon,
     this.iconSize = 7,
+    this.iconColor,
   });
 
   @override
@@ -2283,7 +2271,7 @@ class _PresenceLine extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (icon != null) ...[
-          Icon(icon, size: iconSize, color: color),
+          Icon(icon, size: iconSize, color: iconColor ?? color),
           const SizedBox(width: 4),
         ],
         Flexible(

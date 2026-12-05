@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:intelli_attend_faculty/Theme/app_theme.dart';
+import 'package:intelli_attend_faculty/Core/config/app_config.dart';
 import 'package:intelli_attend_faculty/Data/Repositories/auth_repository.dart';
 import 'package:intelli_attend_faculty/Data/Models/Auth/registration_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -27,8 +28,9 @@ class _SetPasswordScreenState extends State<SetPasswordScreen> {
 
   Future<void> _handleComplete() async {
     final password = _passwordController.text;
-    if (password.length < 6) {
-      setState(() => _error = "Password must be at least 6 characters.");
+    final passwordError = AppConfig.validateNewPassword(password);
+    if (passwordError != null) {
+      setState(() => _error = passwordError);
       return;
     }
     if (password != _confirmPasswordController.text) {
@@ -77,11 +79,17 @@ class _SetPasswordScreenState extends State<SetPasswordScreen> {
       final response = await authRepo.completeRegistration(request);
 
       if (response.status == 'success') {
-        // Step 3: Bind device via session verification
-        try {
-          await authRepo.verifySession(deviceInfoPayload);
-        } catch (_) {
-          debugPrint('⚠️ verifySession failed post-registration — non-blocking');
+        // Step 3: Bind device via session verification. Access is not granted
+        // if the server cannot bind this device to the new account.
+        final session = await authRepo.verifySession(deviceInfoPayload);
+        if (!session.isAuthenticated) {
+          setState(() {
+            _error = session.message?.trim().isNotEmpty == true
+                ? session.message!.trim()
+                : 'Could not bind this device to your account. Please try again.';
+            _isLoading = false;
+          });
+          return;
         }
 
         // Step 4: Request Permissions

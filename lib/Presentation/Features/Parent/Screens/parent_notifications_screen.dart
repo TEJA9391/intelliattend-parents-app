@@ -7,6 +7,7 @@ import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
+import '../Widgets/student_photo_viewer_dialog.dart';
 import 'parent_notification_detail_screen.dart';
 
 class ParentNotificationsScreen extends StatefulWidget {
@@ -549,7 +550,7 @@ class _ParentNotificationsScreenState extends State<ParentNotificationsScreen> {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+      padding: const EdgeInsets.only(bottom: 4),
       decoration: BoxDecoration(
         color: AppTheme.bg(context),
         border: Border(
@@ -558,75 +559,13 @@ class _ParentNotificationsScreenState extends State<ParentNotificationsScreen> {
           ),
         ),
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        physics: const BouncingScrollPhysics(),
-        child: Row(
-          children: [
-            Text(
-              'Filter Ward: ',
-              style: TextStyle(
-                color: AppTheme.textSecondary(context),
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(width: 6),
-            ChoiceChip(
-              label: const Text('All Wards'),
-              selected: _filterChildId == null,
-              onSelected: (sel) {
-                HapticFeedback.selectionClick();
-                setState(() => _filterChildId = null);
-              },
-              labelStyle: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                color: _filterChildId == null
-                    ? const Color(0xFF2DD4BF)
-                    : AppTheme.textSecondary(context),
-              ),
-              selectedColor: const Color(0xFF2DD4BF).withValues(alpha: 0.18),
-              backgroundColor: Colors.transparent,
-              side: BorderSide(
-                color: _filterChildId == null
-                    ? const Color(0xFF2DD4BF)
-                    : isDark
-                        ? Colors.white24
-                        : const Color(0xFFCBD5E1),
-              ),
-              visualDensity: VisualDensity.compact,
-            ),
-            for (final child in children) ...[
-              const SizedBox(width: 6),
-              ChoiceChip(
-                label: Text(child.name.split(' ').first),
-                selected: _filterChildId == child.id,
-                onSelected: (sel) {
-                  HapticFeedback.selectionClick();
-                  setState(() => _filterChildId = sel ? child.id : null);
-                },
-                labelStyle: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                  color: _filterChildId == child.id
-                      ? const Color(0xFF2DD4BF)
-                      : AppTheme.textSecondary(context),
-                ),
-                selectedColor: const Color(0xFF2DD4BF).withValues(alpha: 0.18),
-                backgroundColor: Colors.transparent,
-                side: BorderSide(
-                  color: _filterChildId == child.id
-                      ? const Color(0xFF2DD4BF)
-                      : isDark
-                          ? Colors.white24
-                          : const Color(0xFFCBD5E1),
-                ),
-                visualDensity: VisualDensity.compact,
-              ),
-            ],
-          ],
-        ),
+      child: _NotificationWardFilterBar(
+        children: children,
+        selectedChildId: _filterChildId,
+        onSelectChild: (id) {
+          HapticFeedback.selectionClick();
+          setState(() => _filterChildId = id);
+        },
       ),
     );
   }
@@ -956,6 +895,240 @@ class _ParentNotificationsScreenState extends State<ParentNotificationsScreen> {
               ),
             ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _NotificationWardFilterBar extends StatefulWidget {
+  final List<ChildProfile> children;
+  final String? selectedChildId;
+  final ValueChanged<String?> onSelectChild;
+
+  const _NotificationWardFilterBar({
+    required this.children,
+    required this.selectedChildId,
+    required this.onSelectChild,
+  });
+
+  @override
+  State<_NotificationWardFilterBar> createState() =>
+      _NotificationWardFilterBarState();
+}
+
+class _NotificationWardFilterBarState extends State<_NotificationWardFilterBar> {
+  static const String _allKey = '__all__';
+
+  final Map<String, GlobalKey> _itemKeys = {};
+  final GlobalKey _scrollViewportKey = GlobalKey();
+  final ScrollController _scrollController = ScrollController();
+  String? _lastScrolledKey;
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  GlobalKey _keyFor(String keyId) =>
+      _itemKeys.putIfAbsent(keyId, () => GlobalKey());
+
+  void _scrollToSelectedHorizontally(String activeKey) {
+    if (_lastScrolledKey == activeKey) return;
+    _lastScrolledKey = activeKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      if (position.maxScrollExtent <= 0) return;
+
+      final itemRender =
+          _itemKeys[activeKey]?.currentContext?.findRenderObject();
+      final viewportRender =
+          _scrollViewportKey.currentContext?.findRenderObject();
+      if (itemRender is! RenderBox || viewportRender is! RenderBox) return;
+      if (!itemRender.attached || !viewportRender.attached) return;
+
+      final itemTopLeft = itemRender.localToGlobal(
+        Offset.zero,
+        ancestor: viewportRender,
+      );
+      final itemCenter = itemTopLeft.dx + (itemRender.size.width / 2);
+      final viewportCenter = viewportRender.size.width / 2;
+      final target = (position.pixels + itemCenter - viewportCenter).clamp(
+        0.0,
+        position.maxScrollExtent,
+      );
+
+      if ((target - position.pixels).abs() > 1.0) {
+        _scrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final activeKey = widget.selectedChildId ?? _allKey;
+    _scrollToSelectedHorizontally(activeKey);
+
+    final children = widget.children;
+    final totalItems = 1 + children.length;
+
+    return SizedBox(
+      width: double.infinity,
+      child: SingleChildScrollView(
+        key: _scrollViewportKey,
+        controller: _scrollController,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        child: Row(
+          children: [
+            for (int slotIndex = 0; slotIndex < totalItems; slotIndex++) ...[
+              if (slotIndex > 0) const SizedBox(width: 8),
+              KeyedSubtree(
+                key: _keyFor(
+                  slotIndex == 0 ? _allKey : children[slotIndex - 1].id,
+                ),
+                child: _buildFilterPill(
+                  context: context,
+                  isDark: isDark,
+                  isAll: slotIndex == 0,
+                  child: slotIndex == 0 ? null : children[slotIndex - 1],
+                  childIndex: slotIndex == 0 ? 0 : slotIndex - 1,
+                  isSelected: (slotIndex == 0
+                          ? _allKey
+                          : children[slotIndex - 1].id) ==
+                      activeKey,
+                  totalChildren: children.length,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilterPill({
+    required BuildContext context,
+    required bool isDark,
+    required bool isAll,
+    required ChildProfile? child,
+    required int childIndex,
+    required bool isSelected,
+    required int totalChildren,
+  }) {
+    const pillHeight = 38.0;
+    final avatarSize = isSelected ? 24.0 : 28.0;
+    final keyId = isAll ? _allKey : child!.id;
+    final labelText = isAll
+        ? 'All Wards'
+        : '${child!.name} (${child.program} - ${child.semester})';
+    final semanticsLabel = isAll
+        ? 'All Wards ($totalChildren)'
+        : '${child!.name} (${child.program} - ${child.semester})';
+
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: semanticsLabel,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          _lastScrolledKey = null;
+          if (!isSelected) {
+            widget.onSelectChild(isAll ? null : child!.id);
+          } else {
+            _scrollToSelectedHorizontally(keyId);
+          }
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          height: pillHeight,
+          padding: EdgeInsets.symmetric(
+            horizontal: isSelected ? 12 : 4,
+          ),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? const Color(0xFF2DD4BF)
+                : (isDark ? Colors.white10 : const Color(0xFFF1F5F9)),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: isSelected
+                  ? const Color(0xFF2DD4BF)
+                  : (isDark ? Colors.white12 : const Color(0xFFE2E8F0)),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: avatarSize,
+                height: avatarSize,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: isAll
+                      ? (isSelected
+                          ? Colors.black.withValues(alpha: 0.12)
+                          : (isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : Colors.white))
+                      : null,
+                  border: Border.all(
+                    color: isSelected
+                        ? Colors.black.withValues(alpha: 0.16)
+                        : (isDark
+                            ? Colors.white24
+                            : const Color(0xFFCBD5E1)),
+                    width: 1.3,
+                  ),
+                ),
+                child: isAll
+                    ? Icon(
+                        Icons.groups_rounded,
+                        size: isSelected ? 15 : 16,
+                        color: isSelected
+                            ? Colors.black
+                            : (isDark
+                                ? Colors.white70
+                                : const Color(0xFF475569)),
+                      )
+                    : ClipOval(
+                        child: buildSmartAvatarImage(
+                          child!.avatarUrl,
+                          width: avatarSize,
+                          height: avatarSize,
+                          iconSize: 16,
+                          fallbackPreset:
+                              fallbackAvatarPresetFor(child, childIndex),
+                        ),
+                      ),
+              ),
+              if (isSelected) ...[
+                const SizedBox(width: 8),
+                Text(
+                  labelText,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: const TextStyle(
+                    color: Colors.black,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );

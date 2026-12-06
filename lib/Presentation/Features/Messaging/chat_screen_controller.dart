@@ -7,8 +7,9 @@ import 'package:flutter/foundation.dart';
 import 'package:intelli_attend_faculty/Data/Models/Messaging/messaging_models.dart';
 import 'package:intelli_attend_faculty/Data/Repositories/Messaging/messaging_repository.dart';
 import 'package:intelli_attend_faculty/Data/Services/message_cache_service.dart';
+import 'package:intelli_attend_faculty/Data/Services/messaging_identity.dart';
+import 'package:intelli_attend_faculty/Services/chat_outbox_service.dart';
 import 'package:intelli_attend_faculty/Services/chat_realtime_service.dart';
-import 'package:intelli_attend_faculty/Services/faculty_service.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Messaging/Widgets/chat_time_format.dart';
 
 /// A single in-flight attachment upload with progress + cancellation.
@@ -98,10 +99,12 @@ class ChatScreenController extends ChangeNotifier {
   /// Fired when a real-time message arrives while the chat is open.
   VoidCallback? onIncomingMessage;
 
-  String get _myId => FacultyService.canonicalId ?? 'faculty';
-  String get _myName => FacultyService.profile.value?.name ?? 'Faculty';
+  String get _myId => MessagingIdentity.currentUserId;
+  String get _myName => MessagingIdentity.currentUserName;
 
   void _init() {
+    ChatRealtimeService.instance.connect();
+    ChatOutboxService.instance.start();
     _realtimeSub = ChatRealtimeService.instance.events.listen(_onRealtimeEvent);
     _loadInitial();
   }
@@ -170,6 +173,9 @@ class ChatScreenController extends ChangeNotifier {
       map[m.id] = m;
     }
     for (final m in incoming) {
+      if (m.localId.isNotEmpty) {
+        map.removeWhere((_, existing) => existing.localId == m.localId);
+      }
       map[m.id] = m;
     }
     final merged = map.values.toList()
@@ -219,19 +225,30 @@ class ChatScreenController extends ChangeNotifier {
       );
       if (response.success) {
         final serverMsg = response.data;
-        if (serverMsg != null) {
-          _replaceMessage(message.id, serverMsg.copyWith(status: MessageStatus.delivered));
+        if (serverMsg != null && serverMsg.id.isNotEmpty) {
+          _replaceMessage(
+            message.id,
+            serverMsg.copyWith(
+              localId: serverMsg.localId.isNotEmpty
+                  ? serverMsg.localId
+                  : message.localId,
+              status: serverMsg.status == MessageStatus.pending
+                  ? MessageStatus.delivered
+                  : serverMsg.status,
+            ),
+          );
           await cache.removeFromOutbox(message.id);
         } else {
           _markStatus(message.id, MessageStatus.delivered);
+          ChatRealtimeService.instance.sendChatMessage(
+            conversationId: conversation.id,
+            messageId: message.id,
+            localId: message.localId,
+            text: message.text,
+            messageType: message.type.toJson(),
+            replyToMessageId: message.replyTo?.messageId,
+          );
         }
-        ChatRealtimeService.instance.sendChatMessage(
-          conversationId: conversation.id,
-          messageId: message.id,
-          text: message.text,
-          messageType: message.type.toJson(),
-          replyToMessageId: message.replyTo?.messageId,
-        );
         return;
       }
     }
@@ -318,6 +335,7 @@ class ChatScreenController extends ChangeNotifier {
         ChatRealtimeService.instance.sendChatMessage(
           conversationId: conversation.id,
           messageId: message.id,
+          localId: message.localId,
           text: '',
           messageType: message.type.toJson(),
           attachments: [uploaded.toJson()],
@@ -347,19 +365,30 @@ class ChatScreenController extends ChangeNotifier {
       );
       if (response.success) {
         final serverMsg = response.data;
-        if (serverMsg != null) {
-          _replaceMessage(message.id, serverMsg.copyWith(status: MessageStatus.delivered));
+        if (serverMsg != null && serverMsg.id.isNotEmpty) {
+          _replaceMessage(
+            message.id,
+            serverMsg.copyWith(
+              localId: serverMsg.localId.isNotEmpty
+                  ? serverMsg.localId
+                  : message.localId,
+              status: serverMsg.status == MessageStatus.pending
+                  ? MessageStatus.delivered
+                  : serverMsg.status,
+            ),
+          );
         } else {
           _markStatus(message.id, MessageStatus.delivered);
+          ChatRealtimeService.instance.sendChatMessage(
+            conversationId: conversation.id,
+            messageId: message.id,
+            localId: message.localId,
+            text: message.text,
+            messageType: message.type.toJson(),
+            attachments: message.attachments.map((a) => a.toJson()).toList(),
+            replyToMessageId: message.replyTo?.messageId,
+          );
         }
-        ChatRealtimeService.instance.sendChatMessage(
-          conversationId: conversation.id,
-          messageId: message.id,
-          text: message.text,
-          messageType: message.type.toJson(),
-          attachments: message.attachments.map((a) => a.toJson()).toList(),
-          replyToMessageId: message.replyTo?.messageId,
-        );
         await cache.removeFromOutbox(message.id);
       } else {
         await cache.enqueueOutbox(message.copyWith(status: MessageStatus.pending));
@@ -863,6 +892,8 @@ class ChatScreenController extends ChangeNotifier {
     switch (event.kind) {
       case 'message_new':
         _onIncomingMessage(event);
+      case 'ack':
+        _onMessageAck(event);
       case 'receipt':
       case 'read':
       case 'delivered':
@@ -880,12 +911,20 @@ class ChatScreenController extends ChangeNotifier {
 
   void _onIncomingMessage(ChatRealtimeEvent event) {
     final data = event.data;
-    final messageId = data['message_id']?.toString();
-    if (messageId == null) return;
-    if (_messages.any((m) => m.id == messageId)) return;
+    final messageId = (data['message_id'] ?? data['id'])?.toString();
+    final localId = data['local_id']?.toString();
+    if (messageId == null || messageId.isEmpty) return;
+    if (_messages.any((m) =>
+        m.id == messageId ||
+        (localId != null && localId.isNotEmpty && m.localId == localId))) {
+      return;
+    }
 
     final msg = ChatMessage.fromJson(data);
-    if (msg.direction == MessageDirection.outgoing) return;
+    if (MessagingIdentity.isSelf(msg.senderId) ||
+        msg.direction == MessageDirection.outgoing) {
+      return;
+    }
 
     _messages.add(msg);
     _persist();
@@ -897,6 +936,49 @@ class ChatScreenController extends ChangeNotifier {
     ChatRealtimeService.instance.sendReadReceipt(conversation.id, [msg.id]);
     notifyListeners();
     recomputeSearch();
+  }
+
+  void _onMessageAck(ChatRealtimeEvent event) {
+    final data = event.data;
+    final serverId = (data['message_id'] ?? data['id'])?.toString().trim() ?? '';
+    final localId =
+        (data['local_id'] ?? data['client_message_id'])?.toString().trim() ?? '';
+    if (serverId.isEmpty && localId.isEmpty) return;
+
+    final index = _messages.indexWhere((m) =>
+        (localId.isNotEmpty && (m.localId == localId || m.id == localId)) ||
+        (serverId.isNotEmpty && m.id == serverId));
+    if (index == -1) return;
+
+    final existing = _messages[index];
+    final statusRaw = (data['status'] ?? '').toString().toLowerCase();
+    var targetStatus = statusRaw == 'read'
+        ? MessageStatus.read
+        : statusRaw == 'delivered'
+            ? MessageStatus.delivered
+            : MessageStatus.sent;
+    if (existing.status == MessageStatus.read ||
+        (existing.status == MessageStatus.delivered &&
+            targetStatus == MessageStatus.sent)) {
+      targetStatus = existing.status;
+    }
+
+    final resolvedId = serverId.isNotEmpty ? serverId : existing.id;
+    final updated = existing.copyWith(
+      id: resolvedId,
+      status: targetStatus,
+      deliveredAt: targetStatus == MessageStatus.delivered ||
+              targetStatus == MessageStatus.read
+          ? (existing.deliveredAt ?? DateTime.now())
+          : existing.deliveredAt,
+      readAt: targetStatus == MessageStatus.read
+          ? (existing.readAt ?? DateTime.now())
+          : existing.readAt,
+    );
+    _replaceMessage(existing.id, updated);
+    if (existing.id != resolvedId) {
+      unawaited(cache.removeFromOutbox(existing.id));
+    }
   }
 
   void _onReceipt(ChatRealtimeEvent event) {

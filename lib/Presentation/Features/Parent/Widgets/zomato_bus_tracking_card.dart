@@ -6,7 +6,7 @@ import '../../../../Services/permission_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
-import 'google_bus_map_widget.dart';
+import 'uber_style_bus_map.dart';
 import 'fullscreen_bus_map_view.dart';
 
 /// Zomato-style real-time bus tracking card that replaces the Enrolled Student Card
@@ -330,13 +330,11 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                   clipBehavior: Clip.antiAliasWithSaveLayer,
                   child: Stack(
                     children: [
-                      // Real Interactive Google Map (Free API)
+                      // Animated Uber-style live bus map
                       Positioned.fill(
-                        child: GoogleBusMapWidget(
+                        child: UberStyleBusMap(
                           transit: transit,
-                          isInteractive: true,
-                          showControls: false,
-                          initialZoom: 14.5,
+                          isDark: isDark,
                           onFullscreenTap: () => _showFullscreenMap(context),
                         ),
                       ),

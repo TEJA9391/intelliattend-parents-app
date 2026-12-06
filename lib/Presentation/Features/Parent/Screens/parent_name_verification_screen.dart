@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
@@ -443,17 +444,24 @@ class _ParentNameVerificationScreenState
       final device = await HardwareService.getDeviceSnapshot(
         forceRefresh: true,
       );
+      final platformName = Platform.isIOS ? 'ios' : 'android';
+      final modelLabel = '${device.manufacturer} ${device.model}'.trim();
       final response = await ApiClient().dio.post(
         '/api/v1/parent/auth/verify-session',
         data: {
           'token': idToken,
-          'role': 'parent',
+          'device_id': device.deviceId,
+          'device_fingerprint': device.fingerprint,
+          'device_model': modelLabel.isNotEmpty ? modelLabel : device.model,
+          'platform': platformName,
+          'app_version': device.appVersion,
           'device_info': {
             'device_id': device.deviceId,
             'device_fingerprint': device.fingerprint,
             'brand': device.brand,
             'manufacturer': device.manufacturer,
             'model': device.model,
+            'platform': platformName,
             'os_version': device.osVersion,
             'biometrics_enabled': device.hasScreenLock,
             'is_rooted': device.isRooted,
@@ -471,16 +479,33 @@ class _ParentNameVerificationScreenState
 
       final status =
           (data['status'] ?? data['auth_status'] ?? '').toString().toLowerCase();
-      if (status != 'authenticated' && status != 'active') {
+      final isVerifiedStatus = status == 'authenticated' ||
+          status == 'active' ||
+          status == 'verified' ||
+          status == 'ok' ||
+          data['authenticated'] == true ||
+          data['valid'] == true;
+      if (!isVerifiedStatus) {
         _showStatusError(status, data);
         return;
       }
 
+      final userMap = data['user'] is Map
+          ? Map<String, dynamic>.from(data['user'] as Map)
+          : null;
       final guardian = data['guardian'] is Map
           ? Map<String, dynamic>.from(data['guardian'] as Map)
-          : null;
-      final rawStudents =
-          data['students'] is List ? data['students'] as List : const [];
+          : userMap;
+      if (guardian != null &&
+          data['session_id'] != null &&
+          guardian['session_id'] == null) {
+        guardian['session_id'] = data['session_id'];
+      }
+      final rawStudents = data['students'] is List
+          ? data['students'] as List
+          : (data['children'] is List
+              ? data['children'] as List
+              : (data['items'] is List ? data['items'] as List : const []));
       final children = rawStudents
           .whereType<Map>()
           .map((e) => ChildProfile.fromJson(Map<String, dynamic>.from(e)))
@@ -494,8 +519,10 @@ class _ParentNameVerificationScreenState
         return;
       }
 
-      final recordedName = (guardian['name'] ?? '').toString().trim();
-      final recordedPhone = (guardian['phone'] ?? '').toString().trim();
+      final recordedName =
+          (guardian['name'] ?? userMap?['name'] ?? '').toString().trim();
+      final recordedPhone =
+          (guardian['phone'] ?? userMap?['phone'] ?? '').toString().trim();
       if (!_nameMatchesRecord(rawName, recordedName)) {
         _showError(
           'The name you entered does not match the guardian record linked to this account.',
@@ -523,10 +550,27 @@ class _ParentNameVerificationScreenState
     } on DioException catch (e) {
       final code = e.response?.statusCode;
       final respData = e.response?.data;
+      final errorCode = respData is Map
+          ? (respData['error_code'] ?? respData['code'] ?? respData['error'] ?? '')
+              .toString()
+              .toUpperCase()
+          : '';
       final detail = respData is Map
           ? (respData['detail'] ?? respData['message'] ?? '').toString().trim()
           : '';
 
+      if (errorCode == 'PARENT_ROLE_REQUIRED' ||
+          errorCode == 'GUARDIAN_NOT_LINKED' ||
+          errorCode == 'STUDENT_NOT_FOUND') {
+        _showError(
+          detail.isNotEmpty
+              ? detail
+              : errorCode == 'PARENT_ROLE_REQUIRED'
+                  ? 'This account does not have a parent portal role.'
+                  : 'No linked student profile was found for this guardian.',
+        );
+        return;
+      }
       if (code == 401 || code == 403) {
         _showError(
           detail.isNotEmpty
@@ -543,7 +587,7 @@ class _ParentNameVerificationScreenState
         );
         return;
       }
-      debugPrint('[ParentAuth] verify-session unavailable ($code): $detail');
+      debugPrint('[ParentAuth] verify-session unavailable ($code $errorCode): $detail');
     } catch (e) {
       debugPrint('[ParentAuth] verify-session failed: $e');
     }

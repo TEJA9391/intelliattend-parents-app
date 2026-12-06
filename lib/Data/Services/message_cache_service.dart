@@ -91,6 +91,9 @@ class MessageCacheService {
       map[m.id] = m;
     }
     for (final m in incoming) {
+      if (m.localId.isNotEmpty) {
+        map.removeWhere((_, existing) => existing.localId == m.localId);
+      }
       map[m.id] = m;
     }
     final sorted = map.values.toList()

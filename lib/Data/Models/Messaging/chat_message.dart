@@ -1,3 +1,4 @@
+import 'package:intelli_attend_faculty/Data/Services/messaging_identity.dart';
 import 'chat_attachment.dart';
 import 'chat_enums.dart';
 import 'student_contact.dart';
@@ -100,18 +101,29 @@ class ChatMessage {
   }
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) {
+    final parsedSenderId = (json['sender_id'] ?? '').toString();
+    final rawDirection = json['direction']?.toString();
+    final resolvedDirection = rawDirection != null && rawDirection.isNotEmpty
+        ? MessageDirection.fromJson(rawDirection)
+        : (parsedSenderId.isNotEmpty
+            ? (MessagingIdentity.isSelf(parsedSenderId)
+                ? MessageDirection.outgoing
+                : MessageDirection.incoming)
+            : MessageDirection.incoming);
+
     return ChatMessage(
-      id: json['id']?.toString() ?? '',
+      id: (json['id'] ?? json['message_id'])?.toString() ?? '',
       localId: json['local_id']?.toString() ?? '',
       conversationId: json['conversation_id']?.toString() ?? '',
-      direction: MessageDirection.fromJson(json['direction']?.toString()),
-      type: MessageContentType.fromJson(json['type']?.toString()),
+      direction: resolvedDirection,
+      type: MessageContentType.fromJson(
+          (json['type'] ?? json['message_type'])?.toString()),
       text: json['text']?.toString() ?? '',
       attachments: (json['attachments'] as List<dynamic>?)
               ?.map((e) => ChatAttachment.fromJson(Map<String, dynamic>.from(e as Map)))
               .toList() ??
           const [],
-      senderId: json['sender_id']?.toString() ?? '',
+      senderId: parsedSenderId,
       senderName: json['sender_name']?.toString() ?? '',
       timestamp: DateTime.tryParse(json['timestamp']?.toString() ?? '') ?? DateTime.now(),
       deliveredAt: json['delivered_at'] != null
@@ -232,6 +244,7 @@ class ChatMessage {
     bool? isDeletedForMe,
     bool? isDeletedForEveryone,
     String? id,
+    String? localId,
     String? text,
     String? conversationId,
     List<ChatAttachment>? attachments,
@@ -245,7 +258,7 @@ class ChatMessage {
   }) {
     return ChatMessage(
       id: id ?? this.id,
-      localId: localId,
+      localId: localId ?? this.localId,
       conversationId: conversationId ?? this.conversationId,
       direction: direction,
       type: type,

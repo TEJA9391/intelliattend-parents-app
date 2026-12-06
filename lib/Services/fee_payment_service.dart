@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:open_filex/open_filex.dart';
@@ -81,12 +82,30 @@ class FeeItemRecord {
       };
 
   factory FeeItemRecord.fromJson(Map<String, dynamic> json) {
+    final rawStatus = (json['status'] ?? '').toString().trim();
+    final paid = json['is_paid'] == true ||
+        json['paid'] == true ||
+        rawStatus.toUpperCase() == 'PAID';
+
+    String resolvedAmountLabel = (json['amount_label'] ?? '').toString().trim();
+    if (resolvedAmountLabel.isEmpty) {
+      final rawAmt =
+          json['amount'] ?? json['due_amount'] ?? json['total_amount'];
+      if (rawAmt is num) {
+        resolvedAmountLabel =
+            '₹${NumberFormat('#,##0', 'en_IN').format(rawAmt.round())}';
+      } else if (rawAmt != null && rawAmt.toString().trim().isNotEmpty) {
+        final str = rawAmt.toString().trim();
+        resolvedAmountLabel = str.contains('₹') ? str : '₹$str';
+      }
+    }
+
     return FeeItemRecord(
-      id: (json['id'] ?? '').toString(),
-      title: (json['title'] ?? '').toString(),
-      amountLabel: (json['amount_label'] ?? '').toString(),
-      status: (json['status'] ?? '').toString(),
-      isPaid: json['is_paid'] == true,
+      id: (json['id'] ?? json['fee_id'] ?? '').toString(),
+      title: (json['title'] ?? json['name'] ?? json['fee_name'] ?? '').toString(),
+      amountLabel: resolvedAmountLabel,
+      status: rawStatus.isNotEmpty ? rawStatus : (paid ? 'PAID' : 'DUE'),
+      isPaid: paid,
       receiptNo: json['receipt_no']?.toString(),
       paidDate: json['paid_date']?.toString(),
       transactionId: json['transaction_id']?.toString(),
@@ -199,14 +218,34 @@ class FeePaymentService {
       } catch (_) {}
     }
 
-    // Attempt server refresh if backend returns updated fee status/receipts
+    // Attempt server refresh via /students/{childId}/fees or /fees?child_id=
     try {
-      final res =
-          await ApiClient().dio.get('/api/v1/parent/students/$childId/fees');
-      if (res.statusCode == 200 && res.data is Map) {
-        final payload = res.data['data'] is Map ? res.data['data'] : res.data;
-        if (payload['items'] is List && (payload['items'] as List).isNotEmpty) {
-          items = (payload['items'] as List)
+      Response<dynamic> res;
+      try {
+        res =
+            await ApiClient().dio.get('/api/v1/parent/students/$childId/fees');
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        if (code == 404 || code == 405) {
+          res = await ApiClient().dio.get(
+            '/api/v1/parent/fees',
+            queryParameters: {'child_id': childId},
+          );
+        } else {
+          rethrow;
+        }
+      }
+      if (res.statusCode == 200) {
+        dynamic rawList;
+        if (res.data is Map) {
+          final payload = res.data['data'] is Map ? res.data['data'] : res.data;
+          rawList = payload['items'] ?? payload['fees'] ?? payload['records'];
+        } else if (res.data is List) {
+          rawList = res.data;
+        }
+        if (rawList is List) {
+          items = rawList
+              .whereType<Map>()
               .map((e) => FeeItemRecord.fromJson(Map<String, dynamic>.from(e)))
               .toList();
           await saveFees(childId, items);
@@ -318,14 +357,37 @@ class FeePaymentService {
     required String feeId,
   }) async {
     try {
-      final res = await ApiClient().dio.get(
-        '/api/v1/parent/students/$childId/fees/verify',
-        queryParameters: {'fee_id': feeId},
-      );
+      Response<dynamic> res;
+      try {
+        res = await ApiClient().dio.get(
+          '/api/v1/parent/students/$childId/fees/verify',
+          queryParameters: {'fee_id': feeId},
+        );
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        if (code == 404 || code == 405) {
+          res = await ApiClient().dio.post(
+            '/api/v1/parent/fees/verify',
+            data: {
+              'child_id': childId,
+              'student_id': childId,
+              'fee_id': feeId,
+            },
+          );
+        } else {
+          rethrow;
+        }
+      }
       if (res.statusCode == 200 && res.data is Map) {
-        final data = res.data['data'] is Map ? res.data['data'] : res.data;
-        if (data['paid'] == true || data['status'] == 'success') {
-          return Map<String, dynamic>.from(data as Map);
+        final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+        final data = Map<String, dynamic>.from(raw as Map);
+        final statusStr = (data['status'] ?? '').toString().toLowerCase();
+        if (data['paid'] == true ||
+            data['is_paid'] == true ||
+            data['verified'] == true ||
+            statusStr == 'success' ||
+            statusStr == 'paid') {
+          return data;
         }
       }
     } catch (_) {}
@@ -357,17 +419,36 @@ class FeePaymentService {
       receiptUrl: sanitizeTrustedUrl(receiptUrl),
     );
 
+    final body = {
+      'child_id': childId,
+      'student_id': childId,
+      'fee_id': fee.id,
+      'amount': fee.numericAmount,
+      'mode': 'online',
+      'reference': genTxn,
+      'transaction_id': genTxn,
+      'receipt_no': genReceipt,
+      'remarks': fee.title,
+    };
+
     try {
-      final res = await ApiClient().dio.post(
-        '/api/v1/parent/students/$childId/fees/confirm',
-        data: {
-          'fee_id': fee.id,
-          'amount': fee.numericAmount,
-          'mode': 'online',
-          'reference': genTxn,
-          'remarks': fee.title,
-        },
-      );
+      Response<dynamic> res;
+      try {
+        res = await ApiClient().dio.post(
+          '/api/v1/parent/students/$childId/fees/confirm',
+          data: body,
+        );
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        if (code == 404 || code == 405) {
+          res = await ApiClient().dio.post(
+            '/api/v1/parent/fees/confirm',
+            data: body,
+          );
+        } else {
+          rethrow;
+        }
+      }
       if (res.statusCode != null &&
           res.statusCode! >= 200 &&
           res.statusCode! < 300 &&

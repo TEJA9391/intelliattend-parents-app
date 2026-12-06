@@ -83,6 +83,7 @@ class ChatOutboxService {
       ChatRealtimeService.instance.sendChatMessage(
         conversationId: conversationId,
         messageId: message.id,
+        localId: message.localId,
         text: message.text,
         messageType: message.type.toJson(),
         attachments: [uploaded.toJson()],
@@ -94,14 +95,26 @@ class ChatOutboxService {
         message: message,
       );
       if (!response.success) return;
-      ChatRealtimeService.instance.sendChatMessage(
-        conversationId: conversationId,
-        messageId: message.id,
-        text: message.text,
-        messageType: message.type.toJson(),
-        attachments: message.attachments.map((a) => a.toJson()).toList(),
-        replyToMessageId: message.replyTo?.messageId,
-      );
+      final serverMsg = response.data;
+      if (serverMsg != null && serverMsg.id.isNotEmpty) {
+        await cache.mergeMessages(conversationId, [
+          serverMsg.copyWith(
+            localId: serverMsg.localId.isNotEmpty
+                ? serverMsg.localId
+                : message.localId,
+          ),
+        ]);
+      } else {
+        ChatRealtimeService.instance.sendChatMessage(
+          conversationId: conversationId,
+          messageId: serverMsg?.id ?? message.id,
+          localId: message.localId,
+          text: message.text,
+          messageType: message.type.toJson(),
+          attachments: message.attachments.map((a) => a.toJson()).toList(),
+          replyToMessageId: message.replyTo?.messageId,
+        );
+      }
     }
 
     await cache.removeFromOutbox(message.id);

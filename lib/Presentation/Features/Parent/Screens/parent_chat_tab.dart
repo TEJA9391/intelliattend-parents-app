@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -7,12 +8,15 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../../Data/Models/Messaging/messaging_models.dart';
 import '../../../../Data/Repositories/Messaging/messaging_repository.dart';
 import '../../../../Data/Services/message_cache_service.dart';
+import '../../../../Services/chat_outbox_service.dart';
+import '../../../../Services/chat_realtime_service.dart';
 import '../../../../Services/persistence_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../Messaging/chat_screen.dart';
 import '../../Messaging/Widgets/peer_avatar.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
+import '../Widgets/student_photo_viewer_dialog.dart';
 
 /// School Parent Chat Tab — Exclusively shows:
 /// 1. Class Teacher (pinned with role badge)
@@ -32,7 +36,9 @@ class _ParentChatTabState extends State<ParentChatTab> {
   int _filterCategoryIndex =
       0; // 0: All, 1: Class Teacher, 2: Principal, 3: Timetable Faculty
   late Set<String> _readConversationIds;
-  List<ChatConversation>? _serverConversations;
+  final Map<String, List<ChatConversation>> _serverConversationsByChild = {};
+  String? _lastLoadedChildId;
+  StreamSubscription<ChatRealtimeEvent>? _realtimeSub;
 
   @override
   void initState() {
@@ -43,22 +49,70 @@ class _ParentChatTabState extends State<ParentChatTab> {
                 const <String>[],
           )
         : <String>{};
-    _loadServerConversations();
+    ChatRealtimeService.instance.connect();
+    ChatOutboxService.instance.start();
+    _realtimeSub = ChatRealtimeService.instance.events.listen((event) {
+      if (!mounted) return;
+      if (event.kind == 'message_new' ||
+          event.kind == 'sync' ||
+          event.kind == 'receipt') {
+        final activeId = _lastLoadedChildId;
+        if (activeId != null) {
+          _loadServerConversations(studentId: activeId);
+        }
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final activeId = context.read<ParentController>().activeChild.id;
+      _lastLoadedChildId = activeId;
+      _loadServerConversations(studentId: activeId);
+    });
   }
 
-  Future<void> _loadServerConversations() async {
+  Future<void> _loadServerConversations({
+    required String studentId,
+    bool forceRefresh = false,
+  }) async {
     try {
       final repo = MessagingRepository();
+      if (forceRefresh) {
+        repo.invalidateHealthCache();
+        ChatRealtimeService.instance.connect();
+      }
       if (!await repo.isBackendAvailable) return;
-      final res = await repo.fetchConversations();
-      if (res.success && res.data != null && res.data!.isNotEmpty && mounted) {
-        setState(() => _serverConversations = res.data);
+      final res = await repo.fetchConversations(studentId: studentId);
+      if (res.success && res.data != null) {
+        var list = res.data!;
+        if (list.isEmpty) {
+          final contactsRes = await repo.fetchContacts();
+          if (contactsRes.success && contactsRes.data != null) {
+            list = contactsRes.data!
+                .map(
+                  (peer) => ChatConversation(
+                    id: 'contact_${peer.id}',
+                    peer: peer,
+                    lastMessage: peer.department ?? 'Tap to start a conversation',
+                    lastMessageTime: DateTime.now(),
+                  ),
+                )
+                .toList();
+          }
+        }
+        for (final conv in res.data!) {
+          await MessageCacheService.instance.upsertConversation(conv);
+        }
+        if (!mounted) return;
+        setState(() {
+          _serverConversationsByChild[studentId] = list;
+        });
       }
     } catch (_) {}
   }
 
   @override
   void dispose() {
+    _realtimeSub?.cancel();
     _searchController.dispose();
     super.dispose();
   }
@@ -688,6 +742,7 @@ class _ParentChatTabState extends State<ParentChatTab> {
 
   void _openChat(BuildContext context, ChatConversation conversation) async {
     HapticFeedback.selectionClick();
+    final activeChildId = context.read<ParentController>().activeChild.id;
 
     // Clear unread highlight immediately once the newly arrived chat is opened
     final readConversation = conversation.resetUnread();
@@ -703,17 +758,39 @@ class _ParentChatTabState extends State<ParentChatTab> {
       }
     }
 
-    // Cache conversation so ChatScreen can load history
-    await MessageCacheService.instance.upsertConversation(readConversation);
+    var targetConversation = readConversation;
+    final repo = MessagingRepository();
+    final backendReady = await repo.isBackendAvailable;
+    if (backendReady &&
+        (readConversation.id.startsWith('school_') ||
+            readConversation.id.startsWith('contact_'))) {
+      final opened = await repo.openConversationWith(
+        readConversation.peer.id,
+        studentId: activeChildId,
+      );
+      if (opened.success && opened.data != null && opened.data!.id.isNotEmpty) {
+        targetConversation = opened.data!.resetUnread();
+      }
+    }
 
-    // Save full conversation history so ChatScreen is not empty
-    final messages = _getMockMessagesFor(readConversation);
-    await MessageCacheService.instance.saveMessages(conversation.id, messages);
+    // Cache conversation so ChatScreen can load history
+    await MessageCacheService.instance.upsertConversation(targetConversation);
+
+    // Seed fallback history only when offline/unseeded so sent or server
+    // messages are never overwritten.
+    if (!backendReady &&
+        MessageCacheService.instance
+            .loadMessages(targetConversation.id)
+            .isEmpty) {
+      final messages = _getMockMessagesFor(targetConversation);
+      await MessageCacheService.instance
+          .saveMessages(targetConversation.id, messages);
+    }
 
     if (!context.mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ChatScreen(conversation: readConversation),
+        builder: (_) => ChatScreen(conversation: targetConversation),
       ),
     );
     if (mounted) {
@@ -867,10 +944,18 @@ class _ParentChatTabState extends State<ParentChatTab> {
     final parentController = context.watch<ParentController>();
     final child = parentController.activeChild;
 
+    if (_lastLoadedChildId != child.id) {
+      _lastLoadedChildId = child.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _loadServerConversations(studentId: child.id);
+        }
+      });
+    }
+
+    final serverList = _serverConversationsByChild[child.id];
     final baseConversations =
-        (_serverConversations != null && _serverConversations!.isNotEmpty)
-            ? _serverConversations!
-            : _getSchoolFacultyConversations(child);
+        serverList ?? _getSchoolFacultyConversations(child);
     final allConversations = baseConversations
         .map((c) => _readConversationIds.contains(c.id) ? c.resetUnread() : c)
         .toList();
@@ -936,72 +1021,31 @@ class _ParentChatTabState extends State<ParentChatTab> {
         children: [
           // 1. Child Selection Pills (hidden when only 1 child is selected)
           if (parentController.children.length > 1)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+            SizedBox(
+              width: double.infinity,
               child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: Row(
-                children: parentController.children.map((c) {
-                  final isSelected = c.id == child.id;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: GestureDetector(
-                      onTap: () {
-                        HapticFeedback.selectionClick();
-                        parentController.switchChild(c.id);
-                      },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 7),
-                        decoration: BoxDecoration(
-                          color: isSelected
-                              ? const Color(0xFF2DD4BF)
-                              : (isDark
-                                  ? Colors.white10
-                                  : const Color(0xFFF1F5F9)),
-                          borderRadius: BorderRadius.circular(20),
-                          border: Border.all(
-                            color: isSelected
-                                ? const Color(0xFF2DD4BF)
-                                : (isDark
-                                    ? Colors.white12
-                                    : const Color(0xFFE2E8F0)),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.school_rounded,
-                              size: 14,
-                              color: isSelected
-                                  ? Colors.white
-                                  : AppTheme.textSecondary(context),
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              '${c.name} (${c.program} - ${c.semester})',
-                              style: TextStyle(
-                                color: isSelected
-                                    ? Colors.white
-                                    : AppTheme.text(context),
-                                fontSize: 12,
-                                fontWeight: isSelected
-                                    ? FontWeight.bold
-                                    : FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                physics: const BouncingScrollPhysics(),
+                child: Row(
+                  children: [
+                    for (int i = 0;
+                        i < parentController.children.length;
+                        i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      _buildChildPill(
+                        context,
+                        parentController,
+                        parentController.children[i],
+                        i,
+                        child.id,
+                        isDark,
                       ),
-                    ),
-                  );
-                }).toList(),
+                    ],
+                  ],
+                ),
               ),
             ),
-          ),
 
           // 2. Search Input Field
           Padding(
@@ -1083,10 +1127,18 @@ class _ParentChatTabState extends State<ParentChatTab> {
                       ],
                     ),
                   )
-                : ListView.separated(
-                    cacheExtent: 600,
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.fromLTRB(0, 6, 0, 100),
+                : RefreshIndicator(
+                    color: const Color(0xFF2DD4BF),
+                    onRefresh: () => _loadServerConversations(
+                      studentId: child.id,
+                      forceRefresh: true,
+                    ),
+                    child: ListView.separated(
+                      cacheExtent: 600,
+                      physics: const AlwaysScrollableScrollPhysics(
+                        parent: BouncingScrollPhysics(),
+                      ),
+                      padding: const EdgeInsets.fromLTRB(0, 6, 0, 100),
                     itemCount: filtered.length,
                     separatorBuilder: (_, __) => Divider(
                       height: 1,
@@ -1243,8 +1295,99 @@ class _ParentChatTabState extends State<ParentChatTab> {
                       );
                     },
                   ),
+                ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildChildPill(
+    BuildContext context,
+    ParentController parentController,
+    ChildProfile item,
+    int index,
+    String activeChildId,
+    bool isDark,
+  ) {
+    final isSelected = item.id == activeChildId;
+    final fallbackPreset = fallbackAvatarPresetFor(item, index);
+    final avatarSize = isSelected ? 24.0 : 28.0;
+
+    return Semantics(
+      button: true,
+      selected: isSelected,
+      label: '${item.name} (${item.program} - ${item.semester})',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.selectionClick();
+          parentController.switchChild(item.id);
+        },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          padding: EdgeInsets.symmetric(
+            horizontal: isSelected ? 12 : 4,
+            vertical: isSelected ? 6 : 4,
+          ),
+          decoration: BoxDecoration(
+            color: isSelected
+                ? const Color(0xFF2DD4BF)
+                : (isDark ? Colors.white10 : const Color(0xFFF1F5F9)),
+            borderRadius: BorderRadius.circular(22),
+            border: Border.all(
+              color: isSelected
+                  ? const Color(0xFF2DD4BF)
+                  : (isDark ? Colors.white12 : const Color(0xFFE2E8F0)),
+            ),
+          ),
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.centerLeft,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: avatarSize,
+                  height: avatarSize,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    border: Border.all(
+                      color: isSelected
+                          ? Colors.black.withValues(alpha: 0.16)
+                          : (isDark
+                              ? Colors.white24
+                              : const Color(0xFFCBD5E1)),
+                      width: 1.3,
+                    ),
+                  ),
+                  child: ClipOval(
+                    child: buildSmartAvatarImage(
+                      item.avatarUrl,
+                      width: avatarSize,
+                      height: avatarSize,
+                      iconSize: 16,
+                      fallbackPreset: fallbackPreset,
+                    ),
+                  ),
+                ),
+                if (isSelected) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    '${item.name} (${item.program} - ${item.semester})',
+                    style: const TextStyle(
+                      color: Colors.black,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

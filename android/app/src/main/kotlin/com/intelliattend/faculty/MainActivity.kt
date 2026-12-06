@@ -1,11 +1,17 @@
 package com.intelliattend.faculty
 
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.SystemClock
 import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
@@ -29,6 +35,8 @@ class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.intelliattend.faculty/hardware"
     private val DEEPLINK_CHANNEL = "com.intelliattend.parent/deeplink"
     private val SECURITY_CHANNEL = "com.intelliattend.parent/security"
+    private val REQ_CONFIRM_CREDENTIAL = 4107
+    private var pendingCredentialResult: MethodChannel.Result? = null
     private lateinit var hardwareProvider: HardwareProvider
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var deeplinkChannel: MethodChannel? = null
@@ -37,17 +45,9 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Block screenshots, screen recording and the app-switcher thumbnail.
-        // The app renders child photos, health records, ID cards and live bus
-        // locations; none of that belongs in the recents snapshot.
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(false)
-        }
-
+        // Allow screenshots and screen recording across general app screens;
+        // sensitive ID Card / Gate Pass screens enable FLAG_SECURE dynamically
+        // via SECURITY_CHANNEL ("setScreenProtection").
         pendingInitialLink = intent?.dataString
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
@@ -68,6 +68,17 @@ class MainActivity : FlutterFragmentActivity() {
         if (uri != null) {
             deeplinkChannel?.invokeMethod("onDeepLink", uri)
         }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == REQ_CONFIRM_CREDENTIAL) {
+            val cb = pendingCredentialResult
+            pendingCredentialResult = null
+            cb?.success(if (resultCode == Activity.RESULT_OK) "SUCCESS" else "CANCELLED")
+            return
+        }
+        super.onActivityResult(requestCode, resultCode, data)
     }
 
     override fun onDestroy() {
@@ -108,6 +119,88 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(
                         (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
                     )
+                }
+                "setScreenProtection" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    runOnUiThread {
+                        if (enabled) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                setRecentsScreenshotEnabled(false)
+                            }
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                setRecentsScreenshotEnabled(true)
+                            }
+                        }
+                    }
+                    result.success(true)
+                }
+                "authenticateUser" -> {
+                    val title = call.argument<String>("title") ?: "Confirm Leave Application"
+                    val subtitle = call.argument<String>("subtitle") ?: "Verify with Fingerprint or Device PIN"
+                    val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                    if (keyguard == null || !keyguard.isDeviceSecure) {
+                        result.success("NO_DEVICE_LOCK")
+                        return@setMethodCallHandler
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runOnUiThread {
+                            try {
+                                var replied = false
+                                val builder = BiometricPrompt.Builder(this)
+                                    .setTitle(title)
+                                    .setSubtitle(subtitle)
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    builder.setAllowedAuthenticators(
+                                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                    )
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    builder.setDeviceCredentialAllowed(true)
+                                }
+                                val prompt = builder.build()
+                                prompt.authenticate(
+                                    CancellationSignal(),
+                                    mainExecutor,
+                                    object : BiometricPrompt.AuthenticationCallback() {
+                                        override fun onAuthenticationSucceeded(res: BiometricPrompt.AuthenticationResult) {
+                                            if (!replied) {
+                                                replied = true
+                                                result.success("SUCCESS")
+                                            }
+                                        }
+                                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                                            if (!replied) {
+                                                replied = true
+                                                val code = if (
+                                                    errorCode == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                                                    errorCode == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                                                ) "CANCELLED" else "FAILED"
+                                                result.success(code)
+                                            }
+                                        }
+                                    }
+                                )
+                            } catch (e: Exception) {
+                                result.success("UNAVAILABLE")
+                            }
+                        }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val intent = keyguard.createConfirmDeviceCredentialIntent(title, subtitle)
+                        if (intent == null) {
+                            result.success("NO_DEVICE_LOCK")
+                            return@setMethodCallHandler
+                        }
+                        pendingCredentialResult?.success("CANCELLED")
+                        pendingCredentialResult = result
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, REQ_CONFIRM_CREDENTIAL)
+                    }
                 }
                 else -> result.notImplemented()
             }

@@ -8,8 +8,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
+import 'package:intelli_attend_faculty/Data/Services/messaging_identity.dart';
 import 'board_readiness_notifier.dart';
 import 'chat_notification_service.dart';
+import 'chat_realtime_service.dart';
 import 'faculty_hydration_service.dart';
 import 'faculty_service.dart';
 import 'notification_service.dart';
@@ -110,6 +112,11 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     return;
   }
 
+  if (type == 'incoming_call') {
+    await _showIncomingCallBackground(message, data);
+    return;
+  }
+
   if (_isParentNotificationPayload(data)) {
     await _showParentBackgroundAlert(message, data);
     return;
@@ -123,12 +130,18 @@ Future<void> _showChatNotificationBackground(Map<String, dynamic> data) async {
   final conversationId = data['conversation_id']?.toString();
   if (conversationId == null || conversationId.isEmpty) return;
   final senderId = data['sender_id']?.toString();
-  if (senderId == FacultyService.canonicalId) return;
+  if (senderId == null || MessagingIdentity.isSelf(senderId)) return;
 
   final text = data['text']?.toString().trim() ?? '';
   final body = text.isNotEmpty
       ? text
-      : data['content_summary']?.toString() ?? 'New message';
+      : (data['content_summary']?.toString().trim().isNotEmpty == true
+          ? data['content_summary'].toString().trim()
+          : (data['body']?.toString().trim().isNotEmpty == true
+              ? data['body'].toString().trim()
+              : (data['message']?.toString().trim().isNotEmpty == true
+                  ? data['message'].toString().trim()
+                  : 'New message')));
   final senderName = data['sender_name']?.toString() ?? 'New message';
   final title = data['title']?.toString() ?? senderName;
 
@@ -139,6 +152,37 @@ Future<void> _showChatNotificationBackground(Map<String, dynamic> data) async {
     senderName: senderName,
     message: body,
     title: title,
+  );
+}
+
+Future<void> _showIncomingCallBackground(
+  RemoteMessage message,
+  Map<String, dynamic> data,
+) async {
+  final senderId =
+      (data['sender_id'] ?? data['caller_id'] ?? data['peer_id'] ?? '')
+          .toString()
+          .trim();
+  if (senderId.isNotEmpty && MessagingIdentity.isSelf(senderId)) return;
+
+  final callId = (data['call_id'] ?? data['id'] ?? '').toString().trim();
+  final callerName = (data['peer_name'] ??
+          data['caller_name'] ??
+          data['sender_name'] ??
+          message.notification?.title ??
+          'Faculty')
+      .toString()
+      .trim();
+  final isVideo = data['call_type']?.toString().toLowerCase() == 'video';
+  final convId = (data['conversation_id'] ?? '').toString().trim();
+
+  final service = NotificationService();
+  await service.init();
+  await service.showSystemNotification(
+    id: (callId.isNotEmpty ? callId.hashCode : senderId.hashCode) & 0x7fffffff,
+    title: 'Incoming ${isVideo ? 'Video' : 'Voice'} Call',
+    body: message.notification?.body ?? '$callerName is calling you',
+    payload: convId.isNotEmpty ? 'chat:$convId' : 'incoming_call:$callId',
   );
 }
 
@@ -235,6 +279,12 @@ class SyncFcmHandler {
         return;
       }
 
+      if (type == 'incoming_call') {
+        ChatRealtimeService.instance
+            .handleRemoteCallSignal(Map<String, dynamic>.from(data));
+        return;
+      }
+
       if (_isParentNotificationPayload(data)) {
         _parentEventController.add(Map<String, dynamic>.from(data));
         _showParentBackgroundAlert(message, data);
@@ -295,24 +345,14 @@ class SyncFcmHandler {
         if (user != null) {
           final payload = <String, dynamic>{
             'fcm_token': token,
+            'token': token,
             'platform': platform,
             if (deviceId != null) 'device_id': deviceId,
           };
-          try {
-            await ApiClient().dio.post(
-                  '/api/v1/parent/device/fcm-token',
-                  data: payload,
-                );
-          } on DioException catch (e) {
-            if (e.response?.statusCode == 404) {
-              await ApiClient().dio.post(
-                    '/api/v1/parent/device/register-token',
-                    data: payload,
-                  );
-            } else {
-              rethrow;
-            }
-          }
+          await ApiClient().dio.post(
+                '/api/v1/parent/device/fcm-token',
+                data: payload,
+              );
         }
         if (kDebugMode) debugPrint('FCM token registered.');
         return;

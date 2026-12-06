@@ -91,6 +91,9 @@ class _ChatScreenState extends State<ChatScreen> {
         HapticService.selection();
         SystemSound.play(SystemSoundType.click);
       }
+      if (!_showScrollFab) {
+        _scrollToBottom();
+      }
     };
     _isMuted = MessageCacheService.instance.isMuted(widget.conversation.id);
     _wallpaper = MessageCacheService.instance.getWallpaper(widget.conversation.id);
@@ -134,8 +137,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   void _onScroll() {
     final pos = _scrollController.position;
-    final atBottom = pos.pixels >= pos.maxScrollExtent - 200;
-    if (atBottom) {
+    // ListView has `reverse: true`: 0.0 is the bottom (latest messages) and
+    // maxScrollExtent is the top (oldest messages).
+    final atBottom = pos.pixels <= 120;
+    final nearTop = pos.pixels >= pos.maxScrollExtent - 200;
+    if (nearTop) {
       _controller.loadOlder();
     }
     final elevated = pos.pixels > 4;
@@ -153,10 +159,13 @@ class _ChatScreenState extends State<ChatScreen> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollController.hasClients) return;
-      final target = _scrollController.position.maxScrollExtent;
+      const target = 0.0;
       if (animate) {
-        _scrollController.animateTo(target,
-            duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
+        _scrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
       } else {
         _scrollController.jumpTo(target);
       }
@@ -245,7 +254,11 @@ class _ChatScreenState extends State<ChatScreen> {
     if (_customWallpaperPath != null && _customWallpaperPath!.isNotEmpty) {
       final file = File(_customWallpaperPath!);
       if (file.existsSync()) {
-        return Image.file(file, fit: BoxFit.cover);
+        return Image.file(
+          file,
+          fit: BoxFit.cover,
+          gaplessPlayback: true,
+        );
       }
     }
 
@@ -281,7 +294,9 @@ class _ChatScreenState extends State<ChatScreen> {
             body: Stack(
               children: [
                 Positioned.fill(
-                  child: _buildChatBackground(context),
+                  child: RepaintBoundary(
+                    child: _buildChatBackground(context),
+                  ),
                 ),
                 Column(
                   children: [
@@ -1148,6 +1163,13 @@ class _ChatScreenState extends State<ChatScreen> {
         reverse: true,
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
         itemCount: reversed.length,
+        findChildIndexCallback: (Key key) {
+          if (key is ValueKey<String>) {
+            final idx = reversed.indexWhere((r) => r.message.id == key.value);
+            return idx == -1 ? null : idx;
+          }
+          return null;
+        },
         itemBuilder: (context, index) {
           final row = reversed[index];
           final message = row.message;
@@ -1170,8 +1192,8 @@ class _ChatScreenState extends State<ChatScreen> {
             entry = _MessageHighlight(child: entry);
           }
           return RepaintBoundary(
+            key: ValueKey<String>(message.id),
             child: _MessageAppear(
-              key: ValueKey(message.id),
               child: Stack(
                 alignment: Alignment.centerRight,
                 children: [

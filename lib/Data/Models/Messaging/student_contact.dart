@@ -42,7 +42,11 @@ class StudentContact {
 
   factory StudentContact.fromJson(Map<String, dynamic> json) {
     return StudentContact(
-      id: json['id']?.toString() ?? json['user_id']?.toString() ?? '',
+      id: json['id']?.toString() ??
+          json['user_id']?.toString() ??
+          json['peer_id']?.toString() ??
+          json['faculty_id']?.toString() ??
+          '',
       name: json['name']?.toString() ?? 'Unknown',
       rollNumber: json['roll_number']?.toString(),
       email: json['email']?.toString(),

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:dio/dio.dart';
 
 import '../Core/Network/api_client.dart';
 import '../Presentation/Features/Parent/Models/parent_models.dart';
@@ -87,19 +88,40 @@ class GatePassTokenService {
   static Future<SignedGatePass?> buildSignedPass(ChildProfile child) async {
     final nowSec = TimeSyncService.syncedNowMs ~/ 1000;
 
-    // 1. Fetch server-signed gate pass
+    // 1. Fetch server-signed gate pass (GET, falling back to POST per contract)
     try {
-      final res = await ApiClient()
-          .dio
-          .get('/api/v1/parent/students/${child.id}/gate-pass');
-      if (res.statusCode == 200 && res.data is Map) {
+      Response<dynamic> res;
+      try {
+        res = await ApiClient()
+            .dio
+            .get('/api/v1/parent/students/${child.id}/gate-pass');
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        if (code == 404 || code == 405) {
+          res = await ApiClient()
+              .dio
+              .post('/api/v1/parent/students/${child.id}/gate-pass');
+        } else {
+          rethrow;
+        }
+      }
+      if (res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300 &&
+          res.data is Map) {
         final raw = res.data['data'] is Map ? res.data['data'] : res.data;
         final map = Map<String, dynamic>.from(raw as Map);
         final parsed = parseServerPass(map, nowSec);
         if (parsed != null) {
           await ParentSecureStorage.writeGatePassCache(
             child.id,
-            parsed.payloadJson,
+            parsed.payloadJson.startsWith('IATT-GP.')
+                ? jsonEncode({
+                    'qr_token': parsed.payloadJson,
+                    'iat': parsed.issuedAt.millisecondsSinceEpoch ~/ 1000,
+                    'exp': parsed.expiresAt.millisecondsSinceEpoch ~/ 1000,
+                  })
+                : parsed.payloadJson,
           );
           return parsed;
         }
@@ -110,13 +132,18 @@ class GatePassTokenService {
     try {
       final cachedRaw = await ParentSecureStorage.readGatePassCache(child.id);
       if (cachedRaw != null && cachedRaw.isNotEmpty) {
-        final decoded = jsonDecode(cachedRaw);
-        if (decoded is Map) {
-          final parsed = parseServerPass(
-            Map<String, dynamic>.from(decoded),
-            nowSec,
-          );
+        if (cachedRaw.trim().startsWith('IATT-GP.')) {
+          final parsed = parseServerPass({'qr_token': cachedRaw.trim()}, nowSec);
           if (parsed != null) return parsed;
+        } else {
+          final decoded = jsonDecode(cachedRaw);
+          if (decoded is Map) {
+            final parsed = parseServerPass(
+              Map<String, dynamic>.from(decoded),
+              nowSec,
+            );
+            if (parsed != null) return parsed;
+          }
         }
       }
     } catch (_) {}
@@ -128,12 +155,59 @@ class GatePassTokenService {
     Map<String, dynamic> map,
     int nowEpochSec,
   ) {
+    final rawToken =
+        (map['qr_token'] ?? map['token'] ?? '').toString().trim();
+
+    // Primary server contract format: IATT-GP.<base64url-payload>.<sig>
+    if (rawToken.startsWith('IATT-GP.') || rawToken.split('.').length >= 3) {
+      final parts = rawToken.split('.');
+      Map<String, dynamic> claims = const {};
+      if (parts.length >= 2 && parts[1].isNotEmpty) {
+        try {
+          final normalized = base64Url.normalize(parts[1]);
+          final decoded = utf8.decode(base64Url.decode(normalized));
+          final obj = jsonDecode(decoded);
+          if (obj is Map) {
+            claims = Map<String, dynamic>.from(obj);
+          }
+        } catch (_) {}
+      }
+
+      int? parseEpoch(dynamic v) {
+        if (v is num) return v.toInt();
+        if (v == null) return null;
+        final asInt = int.tryParse('$v');
+        if (asInt != null) return asInt;
+        final dt = DateTime.tryParse('$v');
+        return dt != null ? dt.millisecondsSinceEpoch ~/ 1000 : null;
+      }
+
+      final iat =
+          parseEpoch(claims['iat'] ?? map['iat'] ?? map['issued_at']) ??
+              nowEpochSec;
+      var exp = parseEpoch(claims['exp'] ?? map['exp'] ?? map['expires_at']);
+      if (exp == null) {
+        final expiresIn = parseEpoch(map['expires_in'] ?? claims['expires_in']);
+        exp = expiresIn != null ? iat + expiresIn : nowEpochSec + 300;
+      }
+      if (exp <= nowEpochSec + 5) return null;
+
+      return SignedGatePass(
+        payloadJson: rawToken,
+        issuedAt: DateTime.fromMillisecondsSinceEpoch(iat * 1000),
+        expiresAt: DateTime.fromMillisecondsSinceEpoch(exp * 1000),
+        hasHardwareSignature: parts.length >= 3 && parts[2].isNotEmpty,
+        isServerIssued: true,
+      );
+    }
+
+    // Legacy JSON CAMPUS_GATE_PASS fallback compatibility
     final iatVal = map['iat'];
     final expVal = map['exp'];
     final iat = iatVal is num ? iatVal.toInt() : int.tryParse('$iatVal');
     final exp = expVal is num ? expVal.toInt() : int.tryParse('$expVal');
     if (exp == null ||
-        exp <= nowEpochSec + 60 ||
+        exp <= nowEpochSec + 10 ||
         map['pass'] != 'CAMPUS_GATE_PASS' ||
         (map['hmac']?.toString().isEmpty ?? true)) {
       return null;

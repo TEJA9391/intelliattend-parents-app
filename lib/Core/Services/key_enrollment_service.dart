@@ -12,8 +12,7 @@ import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
 ///   Safe to call from main.dart with `unawaited()`.
 ///
 ///   Phase 2 (post-auth): Sends the device ID, public key, attestation certs,
-///   and Play Integrity token to `/api/v1/parent/device/enrollment` (or
-///   `/api/v1/device/enrollment`).
+///   and Play Integrity token to `/api/v1/parent/device/enrollment`.
 class KeyEnrollmentService {
   static const String _prefsKey = 'keystore_enrolled_v2';
   static const String _syncedPrefsKey = 'keystore_server_synced_v1';
@@ -93,16 +92,8 @@ class KeyEnrollmentService {
       };
 
       final dio = ApiClient().dio;
-      Response<dynamic> res;
-      try {
-        res = await dio.post('/api/v1/parent/device/enrollment', data: body);
-      } on DioException catch (e) {
-        if (e.response?.statusCode == 404) {
-          res = await dio.post('/api/v1/device/enrollment', data: body);
-        } else {
-          rethrow;
-        }
-      }
+      final res =
+          await dio.post('/api/v1/parent/device/enrollment', data: body);
 
       final ok = res.statusCode != null &&
           res.statusCode! >= 200 &&
@@ -119,31 +110,29 @@ class KeyEnrollmentService {
     }
   }
 
+  /// Clears local keypair and enrollment state without network calls.
+  static Future<void> clearLocalState() async {
+    try {
+      await HardwareService.deleteKeyPair();
+    } catch (_) {}
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_prefsKey);
+    await prefs.remove(_syncedPrefsKey);
+    _enrolled = false;
+  }
+
   /// Revokes the enrolled hardware key on the server and deletes the local keypair.
   static Future<void> revoke() async {
     try {
       final snapshot = await HardwareService.getDeviceSnapshot();
       if (snapshot.deviceId.isNotEmpty && snapshot.deviceId != 'error') {
-        try {
-          await ApiClient()
-              .dio
-              .delete('/api/v1/parent/device/enrollment/${snapshot.deviceId}');
-        } on DioException catch (e) {
-          if (e.response?.statusCode == 404) {
-            await ApiClient()
-                .dio
-                .delete('/api/v1/device/enrollment/${snapshot.deviceId}');
-          }
-        }
+        await ApiClient()
+            .dio
+            .delete('/api/v1/parent/device/enrollment/${snapshot.deviceId}');
       }
     } catch (_) {}
 
-    await HardwareService.deleteKeyPair();
-
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_prefsKey);
-    await prefs.remove(_syncedPrefsKey);
-    _enrolled = false;
+    await clearLocalState();
     if (kDebugMode) {
       debugPrint('[KeyEnrollment] Hardware key pair revoked');
     }

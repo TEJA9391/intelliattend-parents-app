@@ -6,7 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Data/Models/Messaging/messaging_models.dart';
-import 'package:intelli_attend_faculty/Services/faculty_service.dart';
+import 'package:intelli_attend_faculty/Data/Services/messaging_identity.dart';
 
 /// Result wrapper for every repository call so controllers can distinguish
 /// a live network response from a cached/offline one without throwing.
@@ -38,32 +38,55 @@ class MessagingApiResponse<T> {
 /// call fails gracefully and controllers fall back to the local cache
 /// ([MessageCacheService]) seeded by [ChatDemoData].
 class MessagingRepository {
+  static const String _parentPrefix = '/api/v1/parent/messaging';
+  static const Duration _offlineRecheckCooldown = Duration(seconds: 15);
+
+  static bool _backendAvailable = false;
+  static DateTime? _lastHealthCheckAt;
+
   final ApiClient _apiClient;
-  bool _backendCheckDone = false;
-  bool _backendAvailable = false;
 
   MessagingRepository({ApiClient? apiClient})
       : _apiClient = apiClient ?? ApiClient();
 
   Dio get _dio => _apiClient.dio;
+  String get _base => _parentPrefix;
 
-  String? get currentFacultyId => FacultyService.canonicalId;
-  String get currentFacultyName =>
-      FacultyService.profile.value?.name ?? 'Faculty';
+  String get currentUserId => MessagingIdentity.currentUserId;
+  String get currentUserName => MessagingIdentity.currentUserName;
+  String? get currentFacultyId => currentUserId;
+  String get currentFacultyName => currentUserName;
 
-  /// Whether the messaging backend endpoints respond. Checked once per app
-  /// session, cached afterwards.
+  /// Probes `GET /api/v1/parent/messaging/health`. Re-checks automatically
+  /// after a short cooldown if previously unreachable.
   Future<bool> get isBackendAvailable async {
-    if (_backendCheckDone) return _backendAvailable;
-    try {
-      final res = await _dio.get('/api/v1/messaging/health',
-          options: Options(receiveTimeout: const Duration(seconds: 6)));
-      _backendAvailable = res.statusCode == 200;
-    } catch (_) {
-      _backendAvailable = false;
+    if (_backendAvailable) return true;
+    final last = _lastHealthCheckAt;
+    if (last != null &&
+        DateTime.now().difference(last) < _offlineRecheckCooldown) {
+      return _backendAvailable;
     }
-    _backendCheckDone = true;
-    return _backendAvailable;
+    _lastHealthCheckAt = DateTime.now();
+
+    try {
+      final res = await _dio.get(
+        '$_parentPrefix/health',
+        options: Options(receiveTimeout: const Duration(seconds: 6)),
+      );
+      if (res.statusCode == 200) {
+        _backendAvailable = true;
+        return true;
+      }
+    } catch (_) {}
+
+    _backendAvailable = false;
+    return false;
+  }
+
+  /// Forces the next [isBackendAvailable] check to hit the health endpoint.
+  void invalidateHealthCache() {
+    _lastHealthCheckAt = null;
+    _backendAvailable = false;
   }
 
   bool _isUnavailable(DioException e) {
@@ -97,19 +120,23 @@ class MessagingRepository {
     String? query,
     String? cursor,
     int limit = 30,
+    String? studentId,
   }) async {
     try {
       final res = await _dio.get(
-        '/api/v1/messaging/conversations',
+        '$_base/conversations',
         queryParameters: {
           if (query != null && query.isNotEmpty) 'query': query,
           if (cursor != null) 'cursor': cursor,
+          if (studentId != null && studentId.isNotEmpty) 'student_id': studentId,
           'limit': limit,
         },
       );
       final list = res.data is List
           ? res.data as List
-          : (res.data is Map ? (res.data['conversations'] ?? []) : const []);
+          : (res.data is Map
+              ? (res.data['conversations'] ?? res.data['data'] ?? [])
+              : const []);
       final convs = (list as List)
           .map((e) => ChatConversation.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
@@ -129,12 +156,15 @@ class MessagingRepository {
   /// Fetches a single conversation (used when opening from a notification).
   Future<MessagingApiResponse<ChatConversation?>> fetchConversation(String conversationId) async {
     try {
-      final res = await _dio.get('/api/v1/messaging/conversations/$conversationId');
+      final res = await _dio.get('$_base/conversations/$conversationId');
       final json = res.data is Map ? Map<String, dynamic>.from(res.data as Map) : null;
       if (json == null) {
         return const MessagingApiResponse.failure('Conversation not found');
       }
-      return MessagingApiResponse.success(ChatConversation.fromJson(json));
+      final convMap = json['conversation'] is Map
+          ? Map<String, dynamic>.from(json['conversation'] as Map)
+          : json;
+      return MessagingApiResponse.success(ChatConversation.fromJson(convMap));
     } on DioException catch (e) {
       return MessagingApiResponse.failure(
         _isUnavailable(e) ? 'Messaging endpoints unavailable on backend' : _extractError(e),
@@ -154,7 +184,7 @@ class MessagingRepository {
   }) async {
     try {
       final res = await _dio.get(
-        '/api/v1/messaging/conversations/$conversationId/messages',
+        '$_base/conversations/$conversationId/messages',
         queryParameters: {
           if (before != null) 'before': before.toIso8601String(),
           'limit': limit,
@@ -185,7 +215,7 @@ class MessagingRepository {
   }) async {
     try {
       final res = await _dio.post(
-        '/api/v1/messaging/conversations/$conversationId/messages',
+        '$_base/conversations/$conversationId/messages',
         data: {
           'message_id': message.id,
           'local_id': message.localId,
@@ -193,7 +223,8 @@ class MessagingRepository {
           'text': message.text,
           'attachments': message.attachments.map((a) => a.toJson()).toList(),
           'reply_to_message_id': message.replyTo?.messageId,
-          'sender_id': currentFacultyId,
+          'sender_id': currentUserId,
+          'sender_name': currentUserName,
           'timestamp': message.timestamp.toIso8601String(),
         },
       );
@@ -229,7 +260,7 @@ class MessagingRepository {
         ),
       });
       final res = await _dio.post(
-        '/api/v1/messaging/conversations/$conversationId/messages/upload',
+        '$_base/conversations/$conversationId/messages/upload',
         data: formData,
         options: Options(
           contentType: 'multipart/form-data',
@@ -262,7 +293,7 @@ class MessagingRepository {
   /// Marks a conversation as read (sends read receipts for peer messages).
   Future<MessagingApiResponse<void>> markConversationRead(String conversationId) async {
     try {
-      await _dio.post('/api/v1/messaging/conversations/$conversationId/read');
+      await _dio.post('$_base/conversations/$conversationId/read');
       return const MessagingApiResponse.success(null);
     } on DioException catch (e) {
       return MessagingApiResponse.failure(_extractError(e));
@@ -278,7 +309,7 @@ class MessagingRepository {
   }) async {
     try {
       final res = await _dio.patch(
-        '/api/v1/messaging/conversations/$conversationId/messages/$messageId',
+        '$_base/conversations/$conversationId/messages/$messageId',
         data: {'text': newText, 'action': 'edit'},
       );
       if (res.data is Map) {
@@ -299,7 +330,7 @@ class MessagingRepository {
   }) async {
     try {
       await _dio.delete(
-        '/api/v1/messaging/conversations/$conversationId/messages/$messageId',
+        '$_base/conversations/$conversationId/messages/$messageId',
         data: {'for_everyone': forEveryone},
       );
       return const MessagingApiResponse.success(null);
@@ -315,7 +346,7 @@ class MessagingRepository {
   }) async {
     try {
       await _dio.post(
-        '/api/v1/messaging/conversations/$conversationId/messages/$messageId/pin',
+        '$_base/conversations/$conversationId/messages/$messageId/pin',
         data: {'pin': pin},
       );
       return const MessagingApiResponse.success(null);
@@ -331,7 +362,7 @@ class MessagingRepository {
   }) async {
     try {
       await _dio.post(
-        '/api/v1/messaging/conversations/$conversationId/messages/$messageId/star',
+        '$_base/conversations/$conversationId/messages/$messageId/star',
         data: {'star': star},
       );
       return const MessagingApiResponse.success(null);
@@ -348,7 +379,7 @@ class MessagingRepository {
   }) async {
     try {
       await _dio.post(
-        '/api/v1/messaging/conversations/$conversationId/messages/$messageId/reactions',
+        '$_base/conversations/$conversationId/messages/$messageId/reactions',
         data: {'emoji': emoji},
       );
       return const MessagingApiResponse.success(null);
@@ -365,7 +396,7 @@ class MessagingRepository {
   }) async {
     try {
       await _dio.post(
-        '/api/v1/messaging/conversations/$sourceConversationId/messages/$messageId/forward',
+        '$_base/conversations/$sourceConversationId/messages/$messageId/forward',
         data: {'target_conversation_ids': targetConversationIds},
       );
       return const MessagingApiResponse.success(null);
@@ -382,7 +413,7 @@ class MessagingRepository {
   }) async {
     try {
       final res = await _dio.post(
-        '/api/v1/messaging/conversations/$conversationId/messages/$messageId/translate',
+        '$_base/conversations/$conversationId/messages/$messageId/translate',
         data: {'target_language': targetLanguage},
       );
       if (res.data is Map) {
@@ -409,7 +440,7 @@ class MessagingRepository {
   }) async {
     try {
       final res = await _dio.get(
-        '/api/v1/messaging/conversations/$conversationId/search',
+        '$_base/conversations/$conversationId/search',
         queryParameters: {
           'query': query,
           if (filter != null && filter.isNotEmpty) 'filter': filter,
@@ -436,7 +467,7 @@ class MessagingRepository {
   }) async {
     try {
       final res = await _dio.get(
-        '/api/v1/messaging/conversations/$conversationId/media',
+        '$_base/conversations/$conversationId/media',
         queryParameters: {'kind': kind},
       );
       final list = res.data is List
@@ -455,7 +486,7 @@ class MessagingRepository {
 
   Future<MessagingApiResponse<void>> setMuted(String conversationId, bool muted) async {
     try {
-      await _dio.post('/api/v1/messaging/conversations/$conversationId/mute',
+      await _dio.post('$_base/conversations/$conversationId/mute',
           data: {'muted': muted});
       return const MessagingApiResponse.success(null);
     } on DioException catch (e) {
@@ -465,7 +496,7 @@ class MessagingRepository {
 
   Future<MessagingApiResponse<void>> setBlocked(String conversationId, bool blocked) async {
     try {
-      await _dio.post('/api/v1/messaging/conversations/$conversationId/block',
+      await _dio.post('$_base/conversations/$conversationId/block',
           data: {'blocked': blocked});
       return const MessagingApiResponse.success(null);
     } on DioException catch (e) {
@@ -475,7 +506,7 @@ class MessagingRepository {
 
   Future<MessagingApiResponse<void>> clearConversation(String conversationId) async {
     try {
-      await _dio.delete('/api/v1/messaging/conversations/$conversationId/messages');
+      await _dio.delete('$_base/conversations/$conversationId/messages');
       return const MessagingApiResponse.success(null);
     } on DioException catch (e) {
       return MessagingApiResponse.failure(_extractError(e));
@@ -484,7 +515,7 @@ class MessagingRepository {
 
   Future<MessagingApiResponse<void>> deleteConversation(String conversationId) async {
     try {
-      await _dio.delete('/api/v1/messaging/conversations/$conversationId');
+      await _dio.delete('$_base/conversations/$conversationId');
       return const MessagingApiResponse.success(null);
     } on DioException catch (e) {
       return MessagingApiResponse.failure(_extractError(e));
@@ -493,7 +524,7 @@ class MessagingRepository {
 
   Future<MessagingApiResponse<void>> reportConversation(String conversationId, String reason) async {
     try {
-      await _dio.post('/api/v1/messaging/conversations/$conversationId/report',
+      await _dio.post('$_base/conversations/$conversationId/report',
           data: {'reason': reason});
       return const MessagingApiResponse.success(null);
     } on DioException catch (e) {
@@ -505,7 +536,7 @@ class MessagingRepository {
   Future<MessagingApiResponse<String?>> exportConversation(String conversationId, String format) async {
     try {
       final res = await _dio.post(
-        '/api/v1/messaging/conversations/$conversationId/export',
+        '$_base/conversations/$conversationId/export',
         data: {'format': format},
       );
       if (res.data is Map) {
@@ -521,10 +552,15 @@ class MessagingRepository {
   // ── Contacts ──────────────────────────────────────────────────────────
 
   /// Contacts catalog used by Forward & the chat list (roster from backend).
-  Future<MessagingApiResponse<List<StudentContact>>> fetchContacts({String? query}) async {
+  Future<MessagingApiResponse<List<StudentContact>>> fetchContacts({
+    String? query,
+    String? studentId,
+  }) async {
     try {
-      final res = await _dio.get('/api/v1/messaging/contacts',
-          queryParameters: {if (query != null && query.isNotEmpty) 'query': query});
+      final res = await _dio.get('$_base/contacts', queryParameters: {
+        if (query != null && query.isNotEmpty) 'query': query,
+        if (studentId != null && studentId.isNotEmpty) 'student_id': studentId,
+      });
       final list = res.data is List
           ? res.data as List
           : (res.data is Map ? (res.data['contacts'] ?? []) : const []);
@@ -545,7 +581,7 @@ class MessagingRepository {
     required CallType type,
   }) async {
     try {
-      final res = await _dio.post('/api/v1/messaging/calls', data: {
+      final res = await _dio.post('$_base/calls', data: {
         'peer_id': peerId,
         'type': type.name,
         'direction': 'outgoing',
@@ -563,7 +599,7 @@ class MessagingRepository {
 
   Future<MessagingApiResponse<void>> endCall(String callId, int durationSeconds) async {
     try {
-      await _dio.post('/api/v1/messaging/calls/$callId/end',
+      await _dio.post('$_base/calls/$callId/end',
           data: {'duration_seconds': durationSeconds});
       return const MessagingApiResponse.success(null);
     } on DioException catch (e) {
@@ -573,7 +609,7 @@ class MessagingRepository {
 
   Future<MessagingApiResponse<List<ChatCall>>> fetchCallHistory(String peerId) async {
     try {
-      final res = await _dio.get('/api/v1/messaging/calls',
+      final res = await _dio.get('$_base/calls',
           queryParameters: {'peer_id': peerId});
       final list = res.data is List
           ? res.data as List
@@ -589,9 +625,31 @@ class MessagingRepository {
 
   // ── Presence ──────────────────────────────────────────────────────────
 
+  Future<MessagingApiResponse<List<StudentContact>>> fetchAllPresence() async {
+    try {
+      final res = await _dio.get('$_base/presence');
+      final list = res.data is List
+          ? res.data as List
+          : (res.data is Map
+              ? (res.data['presence'] ??
+                  res.data['contacts'] ??
+                  res.data['items'] ??
+                  res.data['data'] ??
+                  const [])
+              : const []);
+      final contacts = (list as List)
+          .whereType<Map>()
+          .map((e) => StudentContact.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      return MessagingApiResponse.success(contacts);
+    } on DioException catch (e) {
+      return MessagingApiResponse.failure(_extractError(e));
+    }
+  }
+
   Future<MessagingApiResponse<StudentContact?>> fetchPresence(String peerId) async {
     try {
-      final res = await _dio.get('/api/v1/messaging/presence/$peerId');
+      final res = await _dio.get('$_base/presence/$peerId');
       if (res.data is Map) {
         final json = Map<String, dynamic>.from(res.data as Map);
         return MessagingApiResponse.success(StudentContact.fromJson(
@@ -604,14 +662,21 @@ class MessagingRepository {
   }
 
   /// Creates (or returns) a conversation with a contact for new-chat/forward.
-  Future<MessagingApiResponse<ChatConversation?>> openConversationWith(String peerId) async {
+  Future<MessagingApiResponse<ChatConversation?>> openConversationWith(
+    String peerId, {
+    String? studentId,
+  }) async {
     try {
-      final res = await _dio.post('/api/v1/messaging/conversations', data: {
+      final res = await _dio.post('$_base/conversations', data: {
         'peer_id': peerId,
+        if (studentId != null && studentId.isNotEmpty) 'student_id': studentId,
       });
       if (res.data is Map) {
         final json = Map<String, dynamic>.from(res.data as Map);
-        return MessagingApiResponse.success(ChatConversation.fromJson(json));
+        final convMap = json['conversation'] is Map
+            ? Map<String, dynamic>.from(json['conversation'] as Map)
+            : json;
+        return MessagingApiResponse.success(ChatConversation.fromJson(convMap));
       }
       return const MessagingApiResponse.failure('Conversation open failed');
     } on DioException catch (e) {

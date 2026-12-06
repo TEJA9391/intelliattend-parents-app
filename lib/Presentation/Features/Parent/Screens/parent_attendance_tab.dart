@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -620,9 +619,8 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
       return;
     }
 
-    if (status == 'success' || status == 'paid') {
-      _showPaymentReturnDialog(targetFee);
-    }
+    // Payment not verified as completed on server: keep showing Pay Online.
+    await _loadChildFees();
   }
 
   Future<void> _checkReturnedFromGateway() async {
@@ -640,9 +638,10 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
       return;
     }
 
+    _pendingPaymentFee = null;
+    _verifyingReturn = false;
+
     if (serverResult != null) {
-      _pendingPaymentFee = null;
-      _verifyingReturn = false;
       await _completeAndDownloadReceipt(
         pending,
         receiptNo: serverResult['receipt_no']?.toString(),
@@ -654,11 +653,8 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
       return;
     }
 
-    // Gateway page returned via app switch before callback URI triggered:
-    // prompt user to retry server verification (release) or confirm in debug.
-    _pendingPaymentFee = null;
-    _verifyingReturn = false;
-    _showPaymentReturnDialog(pending);
+    // Payment not completed yet on server: refresh silently and keep Pay Online.
+    await _loadChildFees();
   }
 
   Future<void> _startOnlinePayment(FeeItemRecord unpaidFee) async {
@@ -688,70 +684,6 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
         'Could not open intelliattend.com payment page',
       );
     }
-  }
-
-  void _showPaymentReturnDialog(FeeItemRecord pendingFee) {
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        title: const Row(
-          children: [
-            Icon(Icons.language_rounded, color: Color(0xFF2DD4BF), size: 24),
-            SizedBox(width: 10),
-            Expanded(
-              child: Text(
-                'intelliattend.com Payment',
-                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-              ),
-            ),
-          ],
-        ),
-        content: Text(
-          kReleaseMode
-              ? 'Returned from intelliattend.com for ${pendingFee.title} (${pendingFee.amountLabel}).\n\nServer verification is still pending. Please re-check status once your payment confirmation settles.'
-              : 'Returned from intelliattend.com for ${pendingFee.title} (${pendingFee.amountLabel}).\n\nIf payment is complete, confirm to download and display the official fee receipt here.',
-          style: TextStyle(
-            fontSize: 13,
-            color: AppTheme.textSecondary(ctx),
-            height: 1.4,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Not Yet'),
-          ),
-          if (kReleaseMode)
-            ElevatedButton.icon(
-              onPressed: () {
-                Navigator.pop(ctx);
-                setState(() => _pendingPaymentFee = pendingFee);
-                _checkReturnedFromGateway();
-              },
-              icon: const Icon(Icons.refresh_rounded, size: 17),
-              label: const Text('Verify Status'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2DD4BF),
-                foregroundColor: Colors.black,
-              ),
-            )
-          else
-            ElevatedButton.icon(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _completeAndDownloadReceipt(pendingFee);
-              },
-              icon: const Icon(Icons.download_rounded, size: 17),
-              label: const Text('Download Receipt'),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2DD4BF),
-                foregroundColor: Colors.black,
-              ),
-            ),
-        ],
-      ),
-    );
   }
 
   Future<void> _completeAndDownloadReceipt(

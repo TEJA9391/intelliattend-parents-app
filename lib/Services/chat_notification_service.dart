@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:intelli_attend_faculty/Data/Models/Messaging/messaging_models.dart';
 import 'package:intelli_attend_faculty/Data/Services/message_cache_service.dart';
 import 'package:intelli_attend_faculty/Services/chat_realtime_service.dart';
-import 'package:intelli_attend_faculty/Services/faculty_service.dart';
+import 'package:intelli_attend_faculty/Data/Services/messaging_identity.dart';
 import 'package:intelli_attend_faculty/Services/notification_service.dart';
 
 /// App-wide chat notification coordinator.
@@ -44,7 +44,7 @@ class ChatNotificationService {
       {required bool fromFcm}) {
     if (convId == null || convId.isEmpty) return;
     final senderId = data['sender_id']?.toString();
-    if (senderId == null || senderId == FacultyService.canonicalId) return;
+    if (senderId == null || MessagingIdentity.isSelf(senderId)) return;
     if (NotificationService.isConversationActive(convId)) return;
 
     final cache = MessageCacheService.instance;
@@ -96,7 +96,13 @@ class ChatNotificationService {
   String _bodyOf(Map<String, dynamic> data) {
     final text = data['text']?.toString().trim() ?? '';
     if (text.isNotEmpty) return text;
-    return data['content_summary']?.toString() ?? 'New message';
+    final summary = data['content_summary']?.toString().trim() ?? '';
+    if (summary.isNotEmpty) return summary;
+    final body = data['body']?.toString().trim() ?? '';
+    if (body.isNotEmpty) return body;
+    final msg = data['message']?.toString().trim() ?? '';
+    if (msg.isNotEmpty) return msg;
+    return 'New message';
   }
 
   void dispose() {

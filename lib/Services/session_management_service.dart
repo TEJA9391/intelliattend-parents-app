@@ -12,8 +12,18 @@ class SessionManagementService {
   Future<List<AuthSession>> getActiveSessions() async {
     try {
       final response = await _dio.get('/api/v1/auth/sessions');
-      final List<dynamic> sessionsJson = response.data['sessions'] ?? [];
-      return sessionsJson.map((s) => AuthSession.fromJson(s as Map<String, dynamic>)).toList();
+      final raw = response.data is Map
+          ? ((response.data['data'] is Map
+                  ? response.data['data']['sessions']
+                  : null) ??
+              response.data['sessions'] ??
+              response.data['data'])
+          : response.data;
+      final List<dynamic> sessionsJson = raw is List ? raw : const [];
+      return sessionsJson
+          .whereType<Map>()
+          .map((s) => AuthSession.fromJson(Map<String, dynamic>.from(s)))
+          .toList();
     } catch (e) {
       debugPrint('[SessionMgmt] Failed to fetch sessions: $e');
       return [];
@@ -23,7 +33,13 @@ class SessionManagementService {
   Future<bool> revokeSession(String sessionId) async {
     try {
       final response = await _dio.delete('/api/v1/auth/sessions/$sessionId');
-      return response.data['success'] == true;
+      if (response.statusCode == 204) return true;
+      if (response.data is Map && (response.data as Map).containsKey('success')) {
+        return response.data['success'] == true;
+      }
+      return response.statusCode != null &&
+          response.statusCode! >= 200 &&
+          response.statusCode! < 300;
     } catch (e) {
       debugPrint('[SessionMgmt] Failed to revoke session: $e');
       return false;

@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../Core/Network/api_client.dart';
+import '../../../Services/support_service.dart';
 import '../../../Theme/app_theme.dart';
 import '../../Widgets/app_snack_bar.dart';
 import '../Parent/Controllers/parent_controller.dart';
@@ -306,6 +307,15 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
         ),
         centerTitle: true,
         actions: [
+          IconButton(
+            tooltip: "My Support Tickets",
+            icon: Icon(
+              Icons.receipt_long_rounded,
+              color: AppTheme.text(context),
+              size: 22,
+            ),
+            onPressed: _openMyTicketsSheet,
+          ),
           IconButton(
             tooltip: "Email Support",
             icon: Icon(
@@ -808,6 +818,273 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
             ],
           ],
         ],
+      ),
+    );
+  }
+
+  Future<void> _openMyTicketsSheet() async {
+    HapticFeedback.lightImpact();
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppTheme.card(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => const _MySupportTicketsSheet(),
+    );
+  }
+}
+
+class _MySupportTicketsSheet extends StatefulWidget {
+  const _MySupportTicketsSheet();
+
+  @override
+  State<_MySupportTicketsSheet> createState() => _MySupportTicketsSheetState();
+}
+
+class _MySupportTicketsSheetState extends State<_MySupportTicketsSheet> {
+  bool _loading = true;
+  String? _error;
+  List<SupportTicketSummary> _tickets = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final list = await SupportService.fetchTickets();
+      if (!mounted) return;
+      setState(() {
+        _tickets = list;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Unable to load support tickets right now.';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _openTicketDetail(SupportTicketSummary ticket) async {
+    SupportTicketSummary active = ticket;
+    try {
+      final fresh = await SupportService.fetchTicketDetail(ticket.id);
+      if (fresh != null) active = fresh;
+    } catch (_) {}
+    if (!mounted) return;
+    final replyCtrl = TextEditingController();
+    bool busy = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: AppTheme.card(ctx),
+          title: Text(
+            '#${active.id} • ${active.subject}',
+            style: TextStyle(fontSize: 15, color: AppTheme.text(ctx)),
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Status: ${active.status.toUpperCase()}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.bold,
+                      color: Color(0xFF2DD4BF),
+                    ),
+                  ),
+                  if (active.description.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      active.description,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: AppTheme.textSecondary(ctx),
+                      ),
+                    ),
+                  ],
+                  for (final r in active.replies) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black12,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '${r.sender}: ${r.message}',
+                        style: TextStyle(fontSize: 12, color: AppTheme.text(ctx)),
+                      ),
+                    ),
+                  ],
+                  if (!active.isClosed) ...[
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: replyCtrl,
+                      decoration: const InputDecoration(
+                        hintText: 'Write a reply...',
+                        border: OutlineInputBorder(),
+                        isDense: true,
+                      ),
+                      minLines: 1,
+                      maxLines: 3,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            if (!active.isClosed)
+              TextButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setDialogState(() => busy = true);
+                        try {
+                          final ok = await SupportService.closeTicket(active.id);
+                          if (ok && ctx.mounted) Navigator.pop(ctx);
+                        } finally {
+                          if (ctx.mounted) setDialogState(() => busy = false);
+                        }
+                      },
+                child: const Text('Close Ticket'),
+              ),
+            if (!active.isClosed)
+              ElevatedButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final msg = replyCtrl.text.trim();
+                        if (msg.isEmpty) return;
+                        setDialogState(() => busy = true);
+                        try {
+                          final added = await SupportService.replyToTicket(
+                            ticketId: active.id,
+                            message: msg,
+                          );
+                          replyCtrl.clear();
+                          if (added != null) {
+                            active = SupportTicketSummary(
+                              id: active.id,
+                              category: active.category,
+                              subject: active.subject,
+                              description: active.description,
+                              status: active.status,
+                              priority: active.priority,
+                              createdAt: active.createdAt,
+                              replies: [...active.replies, added],
+                            );
+                          }
+                        } finally {
+                          if (ctx.mounted) setDialogState(() => busy = false);
+                        }
+                      },
+                child: const Text('Reply'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Done'),
+            ),
+          ],
+        ),
+      ),
+    );
+    replyCtrl.dispose();
+    if (mounted) _load();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+        child: SizedBox(
+          height: MediaQuery.of(context).size.height * 0.55,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'My Support Tickets',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.text(context),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: _load,
+                    icon: const Icon(Icons.refresh_rounded, size: 20),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Expanded(
+                child: _loading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _error != null
+                        ? Center(
+                            child: Text(
+                              _error!,
+                              style: TextStyle(
+                                color: AppTheme.textSecondary(context),
+                              ),
+                            ),
+                          )
+                        : _tickets.isEmpty
+                            ? Center(
+                                child: Text(
+                                  'No support tickets submitted yet.',
+                                  style: TextStyle(
+                                    color: AppTheme.textSecondary(context),
+                                  ),
+                                ),
+                              )
+                            : ListView.separated(
+                                itemCount: _tickets.length,
+                                separatorBuilder: (_, __) =>
+                                    const Divider(height: 1),
+                                itemBuilder: (_, i) {
+                                  final t = _tickets[i];
+                                  return ListTile(
+                                    contentPadding: EdgeInsets.zero,
+                                    title: Text(
+                                      t.subject.isNotEmpty ? t.subject : t.category,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                    subtitle: Text('#${t.id} • ${t.status}'),
+                                    trailing: const Icon(
+                                      Icons.chevron_right_rounded,
+                                    ),
+                                    onTap: () => _openTicketDetail(t),
+                                  );
+                                },
+                              ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

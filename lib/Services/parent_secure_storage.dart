@@ -32,6 +32,7 @@ class ParentSecureStorage {
   static const String _keySessionToken = 'parent_session_token_v1';
   static const String _keySessionExpiresAt = 'parent_session_expires_at_v1';
   static const String _keyVerifiedAccountUid = 'parent_verified_account_uid';
+  static const String _keyLeaveConfirmPin = 'parent_leave_confirm_pin_v1';
 
   static const List<String> _sessionKeys = [
     _keySessionToken,
@@ -391,6 +392,11 @@ class ParentSecureStorage {
     }
   }
 
+  static Future<String?> readLeaveConfirmPin() => _read(_keyLeaveConfirmPin);
+
+  static Future<void> writeLeaveConfirmPin(String pin) =>
+      _write(_keyLeaveConfirmPin, pin);
+
   /// Clears all encrypted parent identity, linkage, health, and cached gate-pass keys.
   static Future<void> clearAll({List<String> childIds = const []}) async {
     final trackedHealthIds = await _readTrackedHealthChildIds();
@@ -399,6 +405,7 @@ class ParentSecureStorage {
       ...legacyGuardianPrefKeys,
       ..._sessionKeys,
       _keyVerifiedAccountUid,
+      _keyLeaveConfirmPin,
       _keyHealthChildIds,
       for (final id in allChildIds) ...[
         'parent_health_record_$id',

@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../Services/gate_pass_token_service.dart';
+import '../../../../Services/screen_protection_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
@@ -63,7 +64,14 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
   @override
   void initState() {
     super.initState();
+    ScreenProtectionService.acquire();
     _refreshGatePass(widget.child);
+  }
+
+  @override
+  void dispose() {
+    ScreenProtectionService.release();
+    super.dispose();
   }
 
   Future<void> _refreshGatePass(ChildProfile child) async {
@@ -101,6 +109,14 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
     }
   }
 
+  void _toggleCard() {
+    HapticFeedback.selectionClick();
+    setState(() => _showBack = !_showBack);
+    if (_showBack) {
+      _refreshGatePass(widget.child);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -123,7 +139,7 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
     return Scaffold(
       backgroundColor: AppTheme.bg(context),
       appBar: AppBar(
-        backgroundColor: AppTheme.surface(context),
+        backgroundColor: Colors.transparent,
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         leading: IconButton(
@@ -148,13 +164,17 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
           physics: const BouncingScrollPhysics(),
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 300),
-            transitionBuilder: (child, animation) =>
-                ScaleTransition(scale: animation, child: child),
-            child: _showBack
-                ? _buildCardBack(context, isDark, child)
-                : _buildCardFront(context, isDark, child),
+          child: Column(
+            children: [
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 300),
+                transitionBuilder: (child, animation) =>
+                    ScaleTransition(scale: animation, child: child),
+                child: _showBack
+                    ? _buildCardBack(context, isDark, child)
+                    : _buildCardFront(context, isDark, child),
+              ),
+            ],
           ),
         ),
       ),
@@ -164,36 +184,23 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
           child: SizedBox(
             height: 50,
             child: OutlinedButton.icon(
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                final nextBack = !_showBack;
-                setState(() => _showBack = nextBack);
-                if (nextBack) {
-                  _refreshGatePass(child);
-                }
-              },
+              onPressed: _toggleCard,
               icon: Icon(
                 Icons.flip_camera_android_rounded,
                 size: 18,
-                color: isDark
-                    ? const Color(0xFF2DD4BF)
-                    : const Color(0xFF2DD4BF),
+                color: const Color(0xFF2DD4BF),
               ),
               label: Text(
                 _showBack ? 'Flip to Front View' : 'Flip to Gate QR Code',
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
-                  color: isDark
-                      ? const Color(0xFF2DD4BF)
-                      : const Color(0xFF2DD4BF),
+                  color: Color(0xFF2DD4BF),
                 ),
               ),
               style: OutlinedButton.styleFrom(
-                side: BorderSide(
-                  color: isDark
-                      ? const Color(0xFF2DD4BF).withValues(alpha: 0.5)
-                      : const Color(0xFF2DD4BF).withValues(alpha: 0.5),
+                side: const BorderSide(
+                  color: Color(0xFF2DD4BF),
                   width: 1.5,
                 ),
                 shape: RoundedRectangleBorder(
@@ -380,9 +387,7 @@ class _StudentCampusIdFullScreenState extends State<StudentCampusIdFullScreen> {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: isDark
-                              ? const Color(0xFF2DD4BF)
-                              : const Color(0xFF2DD4BF),
+                          color: const Color(0xFF2DD4BF),
                         ),
                       ),
                     ],

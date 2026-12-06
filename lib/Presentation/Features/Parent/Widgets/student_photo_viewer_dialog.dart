@@ -22,6 +22,22 @@ const List<String> kPresetStudentAvatars = [
   'preset:creative_girl',
 ];
 
+/// Returns a deterministic distinct offline preset avatar for a student when
+/// `avatarUrl` is empty or unavailable.
+String fallbackAvatarPresetFor(ChildProfile child, [int index = 0]) {
+  if (child.id == 'child_2') return 'preset:ananya';
+  if (child.id == 'child_3') return 'preset:tech_boy';
+  const distinctPresets = [
+    'preset:aarav',
+    'preset:ananya',
+    'preset:tech_boy',
+    'preset:scholar_f',
+    'preset:scholar_m',
+    'preset:creative_girl',
+  ];
+  return distinctPresets[index % distinctPresets.length];
+}
+
 /// Robust Smart Avatar Image Widget:
 /// Supports vector preset student avatars, local Camera/Gallery files, assets, and network URLs
 Widget buildSmartAvatarImage(

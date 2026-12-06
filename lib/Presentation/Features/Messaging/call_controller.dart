@@ -126,16 +126,7 @@ class CallController extends ChangeNotifier {
     _configurePlatform();
     _callSub = ChatRealtimeService.instance.events.listen(_onCallEvent);
     if (direction == CallDirection.outgoing) {
-      _signal('call_request', payload: {'call_type': type.name, 'peer_id': peer.id});
-      // Fallback ring indication in case the backend never echoes a
-      // `call_receipt`; the real transition to `connected` only happens on
-      // `call_accept`.
-      Future.delayed(const Duration(milliseconds: 900), () {
-        if (_state == CallState.calling && !isEnded) {
-          _transition(CallState.ringing);
-        }
-      });
-      _persistRecord();
+      unawaited(_startOutgoingCall());
     } else {
       // Incoming: wait for the user (or the incoming overlay) to respond.
       // If nobody answers within the ring window, tell the caller we're busy
@@ -148,10 +139,45 @@ class CallController extends ChangeNotifier {
     }
   }
 
+  Future<void> _startOutgoingCall() async {
+    await _initiateCallOnBackend();
+    if (isEnded) return;
+    _signal('call_request', payload: {'call_type': type.name, 'peer_id': peer.id});
+    // Fallback ring indication in case the backend never echoes a
+    // `call_receipt`; the real transition to `connected` only happens on
+    // `call_accept`.
+    Future.delayed(const Duration(milliseconds: 900), () {
+      if (_state == CallState.calling && !isEnded) {
+        _transition(CallState.ringing);
+      }
+    });
+    await _persistRecord();
+  }
+
   void _configurePlatform() {
     // Audio-focus / mic is requested by the OS permission gate in the UI
     // before this controller is created. Keeping this a no-op here lets
     // the controller be tested headlessly.
+  }
+
+  Future<void> _initiateCallOnBackend() async {
+    try {
+      if (!await repository.isBackendAvailable) return;
+      final res = await repository.initiateCall(peerId: peer.id, type: type);
+      if (res.success && res.data != null && res.data!.id.isNotEmpty) {
+        _call = ChatCall(
+          id: res.data!.id,
+          peer: _call.peer,
+          type: _call.type,
+          direction: _call.direction,
+          state: _state,
+          startedAt: _call.startedAt,
+          endedAt: _call.endedAt,
+          durationSeconds: _call.durationSeconds,
+        );
+        _persistRecord();
+      }
+    } catch (_) {}
   }
 
   // ── Signalling ────────────────────────────────────────────────────────

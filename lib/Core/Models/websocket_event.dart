@@ -35,8 +35,10 @@ enum WsEventType {
   typing,
   presenceUpdate,
   callEvent,
+  incomingCall,
   conversationSync,
   // ── Parent Transit, Gate & Alert events ────────────────────
+  parentConnected,
   busTransitUpdate,
   gateScanAlert,
   attendanceAlert,
@@ -155,8 +157,12 @@ class WebSocketEvent {
         return WsEventType.presenceUpdate;
       case 'call_event':
         return WsEventType.callEvent;
+      case 'incoming_call':
+        return WsEventType.incomingCall;
       case 'conversation_sync':
         return WsEventType.conversationSync;
+      case 'parent_connected':
+        return WsEventType.parentConnected;
       case 'bus_transit_update':
         return WsEventType.busTransitUpdate;
       case 'gate_scan_alert':

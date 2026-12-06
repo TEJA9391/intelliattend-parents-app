@@ -21,6 +21,7 @@ class AppUpdateInfo {
   final List<String> releaseNotes;
   final String downloadUrl;
   final String? apkDownloadUrl;
+  final bool? updateRequiredOverride;
 
   const AppUpdateInfo({
     required this.currentVersion,
@@ -32,14 +33,18 @@ class AppUpdateInfo {
     required this.releaseNotes,
     required this.downloadUrl,
     this.apkDownloadUrl,
+    this.updateRequiredOverride,
   });
 
-  bool get hasUpdate => AppUpdateService.isVersionNewer(
-        latestVersion: latestVersion,
-        latestBuild: latestBuild,
-        currentVersion: currentVersion,
-        currentBuild: currentBuild,
-      );
+  bool get hasUpdate {
+    if (updateRequiredOverride != null) return updateRequiredOverride!;
+    return AppUpdateService.isVersionNewer(
+      latestVersion: latestVersion,
+      latestBuild: latestBuild,
+      currentVersion: currentVersion,
+      currentBuild: currentBuild,
+    );
+  }
 }
 
 enum UpdateDownloadStatus { idle, downloading, readyToInstall, failed }
@@ -95,8 +100,8 @@ class AppUpdateService {
   static bool _autoInstallTriggeredForVersion = false;
   static String? _lastAutoTriggeredVersion;
 
-  /// Checks installed version against CI/CD published releases (GitHub Releases
-  /// first, with backend release endpoint fallback).
+  /// Checks installed version against the IntelliAttend server `/api/v1/app/version`
+  /// contract first, falling back to GitHub Releases if offline/unconfigured.
   static Future<AppUpdateInfo> getUpdateInfo() async {
     String currentVersion = '2.4.0';
     int currentBuild = 140;
@@ -107,22 +112,22 @@ class AppUpdateService {
       currentBuild = int.tryParse(info.buildNumber) ?? currentBuild;
     } catch (_) {}
 
-    // 1. Query GitHub CI/CD latest release
-    final remoteFromGithub = await _fetchFromGithubReleases(
-      currentVersion: currentVersion,
-      currentBuild: currentBuild,
-    );
-    if (remoteFromGithub != null) {
-      return remoteFromGithub;
-    }
-
-    // 2. Fallback: query backend release metadata endpoint if deployed
+    // 1. Query IntelliAttend-Server version contract endpoint
     final remoteFromBackend = await _fetchFromBackend(
       currentVersion: currentVersion,
       currentBuild: currentBuild,
     );
     if (remoteFromBackend != null) {
       return remoteFromBackend;
+    }
+
+    // 2. Fallback: query GitHub CI/CD latest release when backend is unreachable
+    final remoteFromGithub = await _fetchFromGithubReleases(
+      currentVersion: currentVersion,
+      currentBuild: currentBuild,
+    );
+    if (remoteFromGithub != null) {
+      return remoteFromGithub;
     }
 
     // 3. Offline / no remote release newer than installed -> up to date
@@ -213,7 +218,11 @@ class AppUpdateService {
     try {
       final res = await ApiClient().dio.get(
         '/api/v1/app/version',
-        queryParameters: {'app': 'parent', 'platform': 'android'},
+        queryParameters: {
+          'current_version': currentVersion,
+          'app': 'parent',
+          'platform': Platform.isIOS ? 'ios' : 'android',
+        },
       );
       if (res.statusCode == 200 && res.data is Map) {
         final raw = res.data['data'] is Map ? res.data['data'] : res.data;
@@ -231,67 +240,56 @@ class AppUpdateService {
                 ? currentBuild + 1
                 : currentBuild);
 
+        final minVersionRaw =
+            (data['minimum_required_version'] ?? '').toString().trim();
+        final belowMinimum = minVersionRaw.isNotEmpty &&
+            _compareSemver(
+                  _parseVersionTag(minVersionRaw).version,
+                  currentVersion,
+                ) >
+                0;
+
+        final rawAction = (data['action'] ?? '').toString().toUpperCase();
+        final isMandatory = data['mandatory'] == true ||
+            data['is_mandatory'] == true ||
+            data['force_update'] == true ||
+            rawAction == 'FORCE_UPDATE' ||
+            belowMinimum;
+
+        final bool? updateRequiredOverride = data['update_required'] is bool
+            ? (data['update_required'] as bool || belowMinimum || isMandatory)
+            : (belowMinimum ? true : null);
+
         final rawNotes = data['release_notes'];
+        final messageNote = (data['message'] ?? '').toString().trim();
         final notes = rawNotes is List
-            ? rawNotes.map((e) => e.toString()).toList()
+            ? rawNotes.map((e) => e.toString()).where((e) => e.isNotEmpty).toList()
             : _parseReleaseNotes(rawNotes?.toString() ?? '');
+        if (notes.isEmpty && messageNote.isNotEmpty) {
+          notes.add(messageNote);
+        }
+
+        final apkUrl = data['apk_url']?.toString().trim();
+        final downloadUrl =
+            (data['download_url'] ?? apkUrl ?? _fallbackReleasesUrl).toString();
 
         return AppUpdateInfo(
           currentVersion: currentVersion,
           latestVersion: parsed.version,
           currentBuild: currentBuild,
           latestBuild: build,
-          isMandatory:
-              data['mandatory'] == true || data['is_mandatory'] == true,
+          isMandatory: isMandatory,
           releaseTitle: 'IntelliAttend v${parsed.version}',
           releaseNotes: notes.isNotEmpty
               ? notes
               : const ['Performance improvements and bug fixes'],
-          downloadUrl:
-              (data['download_url'] ?? _fallbackReleasesUrl).toString(),
-          apkDownloadUrl: data['apk_url']?.toString(),
+          downloadUrl: downloadUrl,
+          apkDownloadUrl: (apkUrl != null && apkUrl.isNotEmpty) ? apkUrl : null,
+          updateRequiredOverride: updateRequiredOverride,
         );
       }
     } catch (e) {
-      debugPrint('[AppUpdate] Per-app endpoint skipped: $e');
-    }
-
-    // Fallback to server's POST /api/v2/system/version-check endpoint
-    try {
-      final res = await ApiClient().dio.post(
-        '/api/v2/system/version-check',
-        data: {'current_version': currentVersion},
-      );
-      if (res.statusCode == 200 && res.data is Map) {
-        final data = Map<String, dynamic>.from(res.data as Map);
-        final ver = (data['latest_version'] ?? '').toString().trim();
-        if (ver.isEmpty) return null;
-        final parsed = _parseVersionTag(ver);
-        final build = parsed.build ??
-            (_compareSemver(parsed.version, currentVersion) > 0
-                ? currentBuild + 1
-                : currentBuild);
-        return AppUpdateInfo(
-          currentVersion: currentVersion,
-          latestVersion: parsed.version,
-          currentBuild: currentBuild,
-          latestBuild: build,
-          isMandatory: data['force_update'] == true ||
-              data['action']?.toString() == 'FORCE_UPDATE',
-          releaseTitle: 'IntelliAttend v${parsed.version}',
-          releaseNotes: [
-            if ((data['message'] ?? '').toString().trim().isNotEmpty)
-              data['message'].toString().trim()
-            else
-              'Latest version update available',
-          ],
-          downloadUrl:
-              (data['download_url'] ?? _fallbackReleasesUrl).toString(),
-          apkDownloadUrl: null,
-        );
-      }
-    } catch (e) {
-      debugPrint('[AppUpdate] Backend v2 release check skipped: $e');
+      debugPrint('[AppUpdate] /api/v1/app/version failed: $e');
     }
     return null;
   }

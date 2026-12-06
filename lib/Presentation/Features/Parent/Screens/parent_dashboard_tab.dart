@@ -11,9 +11,9 @@ import '../Widgets/child_switcher_bar.dart';
 import '../Widgets/student_academic_card.dart';
 import '../Widgets/zomato_bus_tracking_card.dart';
 import '../Widgets/attendance_gauge_card.dart';
-import '../Widgets/apply_leave_dialog.dart';
 import '../Widgets/guardian_portal_sheet.dart';
 import '../Widgets/school_report_card_sheet.dart';
+import 'parent_leaves_tab.dart';
 import 'parent_notifications_screen.dart';
 
 class ParentDashboardTab extends StatefulWidget {
@@ -114,7 +114,6 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                       ? CrossFadeState.showSecond
                       : CrossFadeState.showFirst,
                   firstChild: StudentAcademicCard(
-                    key: ValueKey('academic_card_${child.id}_${child.avatarUrl}'),
                     child: child,
                     transit: controller.activeChildTransit,
                     onRfidBusTap: () => controller.tapRfidBoardBus(child.id),
@@ -141,7 +140,17 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                       icon: Icons.note_add_rounded,
                       label: 'Apply Leave',
                       color: const Color(0xFF2DD4BF),
-                      onTap: () => ApplyLeaveBottomSheet.show(context),
+                      onTap: () {
+                        final ctrl = context.read<ParentController>();
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => ChangeNotifierProvider.value(
+                              value: ctrl,
+                              child: const ParentLeavesTab(),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                     const SizedBox(width: 8),
                     _buildQuickAction(

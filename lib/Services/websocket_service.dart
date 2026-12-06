@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 
 import 'package:intelli_attend_faculty/Core/Models/websocket_event.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Core/Network/certificate_pinning.dart';
-import 'package:intelli_attend_faculty/Services/faculty_service.dart';
+import 'package:intelli_attend_faculty/Data/Services/messaging_identity.dart';
 
 class WebSocketService {
   static final WebSocketService _instance = WebSocketService._internal();
@@ -22,6 +23,7 @@ class WebSocketService {
   Timer? _heartbeatTimer;
   Timer? _reconnectTimer;
   int _reconnectDelaySec = 1;
+  bool _refreshTokenOnReconnect = false;
   static const int _maxReconnectDelay = 30;
   static const Duration _heartbeatInterval = Duration(seconds: 30);
 
@@ -51,16 +53,20 @@ class WebSocketService {
     required String sessionId,
     String? facultyEmail,
   }) {
-    if (_currentState == WsConnectionState.connected &&
-        _sessionId == sessionId) {
-      debugPrint('[WS] Already connected to session $sessionId');
+    final cleanSessionId =
+        sessionId.trim().isEmpty ? null : sessionId.trim();
+    if ((_currentState == WsConnectionState.connected ||
+            _currentState == WsConnectionState.connecting) &&
+        _sessionId == cleanSessionId) {
+      debugPrint('[WS] Already connected/connecting to session $cleanSessionId');
       return;
     }
 
     _isClosed = false;
-    _sessionId = sessionId;
-    _facultyEmail = facultyEmail ?? FacultyService.canonicalId;
+    _sessionId = cleanSessionId;
+    _facultyEmail = facultyEmail ?? MessagingIdentity.currentUserId;
     _reconnectDelaySec = 1;
+    _refreshTokenOnReconnect = false;
     _connect();
   }
 
@@ -72,6 +78,7 @@ class WebSocketService {
 
     _doConnect().then((_) {}).catchError((e) {
       debugPrint('[WS] Connection failed: $e');
+      _refreshTokenOnReconnect = true;
       _handleDisconnect();
     });
   }
@@ -80,8 +87,23 @@ class WebSocketService {
     await _ws?.close();
     _ws = null;
 
-    final wsUrl = await _buildAuthenticatedWsUrl();
-    final headers = await _buildAuthHeaders();
+    // On reconnect after a socket close (e.g. 1008), force-refresh the Firebase
+    // ID token before requesting a new WebSocket ticket. Never log out on
+    // socket close or transient token/network failures.
+    String? firebaseToken;
+    final user = FirebaseAuth.instance.currentUser;
+    if (user != null) {
+      try {
+        firebaseToken = await user.getIdToken(_refreshTokenOnReconnect);
+      } catch (_) {
+        try {
+          firebaseToken = await user.getIdToken();
+        } catch (_) {}
+      }
+    }
+
+    final wsUrl = await _buildAuthenticatedWsUrl(firebaseToken: firebaseToken);
+    final headers = _buildAuthHeaders(firebaseToken);
 
     if (kDebugMode) {
       final uri = Uri.tryParse(wsUrl);
@@ -98,6 +120,7 @@ class WebSocketService {
 
     _ws = ws;
     _reconnectDelaySec = 1;
+    _refreshTokenOnReconnect = false;
     _setState(WsConnectionState.connected);
 
     _startHeartbeat();
@@ -106,42 +129,43 @@ class WebSocketService {
       _onMessage,
       onError: (error) {
         if (kDebugMode) debugPrint('[WS] Error: $error');
+        _refreshTokenOnReconnect = true;
         _handleDisconnect();
       },
       onDone: () {
-        if (kDebugMode) debugPrint('[WS] Connection closed');
+        if (kDebugMode) {
+          debugPrint('[WS] Connection closed (code: ${ws.closeCode})');
+        }
+        _refreshTokenOnReconnect = true;
         _handleDisconnect();
       },
       cancelOnError: false,
     );
   }
 
-  Future<Map<String, dynamic>> _buildAuthHeaders() async {
+  Map<String, dynamic> _buildAuthHeaders(String? firebaseToken) {
     final headers = <String, dynamic>{};
-    try {
-      final user = FirebaseAuth.instance.currentUser;
-      if (user != null) {
-        final firebaseToken = await user.getIdToken();
-        if (firebaseToken != null && firebaseToken.isNotEmpty) {
-          headers['Authorization'] = 'Bearer $firebaseToken';
-          headers['X-Token-Type'] = 'firebase';
-        }
-      }
-    } catch (_) {}
+    if (firebaseToken != null && firebaseToken.isNotEmpty) {
+      headers['Authorization'] = 'Bearer $firebaseToken';
+      headers['X-Token-Type'] = 'firebase';
+    }
     return headers;
   }
 
-  /// Obtains a short-lived single-use WS ticket from
+  /// Obtains a fresh short-lived single-use WS ticket from
   /// `POST /api/v1/parent/websocket/ticket` and builds `/ws?ticket=...`.
   ///
-  /// There is deliberately no token-in-URL fallback: query strings are
-  /// recorded by proxies, load balancers and crash reports, and long-lived
-  /// Firebase ID tokens must never be placed there. If the ticket endpoint is
-  /// unavailable the socket stays disconnected.
-  Future<String> _buildAuthenticatedWsUrl() async {
+  /// Single-use tickets are never cached or reused across reconnects.
+  Future<String> _buildAuthenticatedWsUrl({String? firebaseToken}) async {
     final apiBaseUrl = ApiClient().baseUrl;
+    final reqOptions = (firebaseToken != null && firebaseToken.isNotEmpty)
+        ? Options(headers: {'Authorization': 'Bearer $firebaseToken'})
+        : null;
 
-    final res = await ApiClient().dio.post('/api/v1/parent/websocket/ticket');
+    final res = await ApiClient().dio.post(
+          '/api/v1/parent/websocket/ticket',
+          options: reqOptions,
+        );
     if (res.statusCode == null ||
         res.statusCode! < 200 ||
         res.statusCode! >= 300 ||
@@ -151,15 +175,17 @@ class WebSocketService {
 
     final raw = res.data['data'] is Map ? res.data['data'] : res.data;
     final data = Map<String, dynamic>.from(raw as Map);
+    final rawUrl = data['url']?.toString().trim() ?? '';
     final wsPath = data['ws_path']?.toString().trim() ?? '/ws';
     final ticket = data['ticket']?.toString().trim() ?? '';
-    if (ticket.isEmpty && !wsPath.contains('ticket=')) {
+    final targetPathOrUrl = rawUrl.isNotEmpty ? rawUrl : wsPath;
+    if (ticket.isEmpty && !targetPathOrUrl.contains('ticket=')) {
       throw StateError('WebSocket ticket was not issued');
     }
 
     final url = CertificatePinning.buildWebSocketUrl(
       apiBaseUrl: apiBaseUrl,
-      wsPath: wsPath,
+      wsPath: targetPathOrUrl,
       ticket: ticket,
     );
 
@@ -236,7 +262,7 @@ class WebSocketService {
       'type': 'mark_attendance',
       'session_id': sessionId,
       'student_id': studentId,
-      'faculty_email': facultyEmail ?? _facultyEmail ?? FacultyService.canonicalId,
+      'faculty_email': facultyEmail ?? _facultyEmail ?? MessagingIdentity.currentUserId,
     });
   }
 
@@ -262,7 +288,7 @@ class WebSocketService {
       'message_type': messageType,
       'attachments': attachments ?? const [],
       'reply_to_message_id': replyToMessageId,
-      'sender_id': _facultyEmail ?? FacultyService.canonicalId,
+      'sender_id': _facultyEmail ?? MessagingIdentity.currentUserId,
     });
   }
 
@@ -272,7 +298,7 @@ class WebSocketService {
       'type': 'typing',
       'conversation_id': conversationId,
       'is_typing': isTyping,
-      'sender_id': _facultyEmail ?? FacultyService.canonicalId,
+      'sender_id': _facultyEmail ?? MessagingIdentity.currentUserId,
     });
   }
 
@@ -286,7 +312,7 @@ class WebSocketService {
       'type': 'message_read',
       'conversation_id': conversationId,
       'message_ids': messageIds ?? (messageId == null ? const [] : [messageId]),
-      'reader_id': _facultyEmail ?? FacultyService.canonicalId,
+      'reader_id': _facultyEmail ?? MessagingIdentity.currentUserId,
     });
   }
 
@@ -294,7 +320,7 @@ class WebSocketService {
   void sendPresence({bool isOnline = true}) {
     sendJson({
       'type': 'presence_update',
-      'sender_id': _facultyEmail ?? FacultyService.canonicalId,
+      'sender_id': _facultyEmail ?? MessagingIdentity.currentUserId,
       'is_online': isOnline,
     });
   }
@@ -303,7 +329,7 @@ class WebSocketService {
   void sendRecording({required String peerId, bool isRecording = true}) {
     sendJson({
       'type': 'presence_update',
-      'sender_id': _facultyEmail ?? FacultyService.canonicalId,
+      'sender_id': _facultyEmail ?? MessagingIdentity.currentUserId,
       'is_online': true,
       'is_recording': isRecording,
     });
@@ -321,7 +347,7 @@ class WebSocketService {
       'conversation_id': conversationId,
       'call_id': callId,
       'action': action,
-      'sender_id': _facultyEmail ?? FacultyService.canonicalId,
+      'sender_id': _facultyEmail ?? MessagingIdentity.currentUserId,
       if (payload != null) 'payload': payload,
     });
   }
@@ -329,13 +355,16 @@ class WebSocketService {
   /// Opens a lightweight messaging-only socket (no attendance session).
   /// Idempotent: reuses the current socket when already connected.
   void connectMessaging({String? facultyEmail}) {
-    if (_currentState == WsConnectionState.connected && _sessionId == null) {
+    if ((_currentState == WsConnectionState.connected ||
+            _currentState == WsConnectionState.connecting) &&
+        _sessionId == null) {
       return;
     }
     _isClosed = false;
     _sessionId = null;
-    _facultyEmail = facultyEmail ?? FacultyService.canonicalId;
+    _facultyEmail = facultyEmail ?? MessagingIdentity.currentUserId;
     _reconnectDelaySec = 1;
+    _refreshTokenOnReconnect = false;
     _connect();
   }
 
@@ -349,6 +378,7 @@ class WebSocketService {
     _facultyEmail = null;
     _setState(WsConnectionState.disconnected);
     _reconnectDelaySec = 1;
+    _refreshTokenOnReconnect = false;
   }
 
   void dispose() {

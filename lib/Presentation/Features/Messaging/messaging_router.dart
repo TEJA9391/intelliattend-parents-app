@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:intelli_attend_faculty/Data/Models/Messaging/messaging_models.dart';
+import 'package:intelli_attend_faculty/Data/Repositories/Messaging/messaging_repository.dart';
 import 'package:intelli_attend_faculty/Data/Services/message_cache_service.dart';
 import 'package:intelli_attend_faculty/main.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Messaging/chat_screen.dart';
@@ -40,7 +41,8 @@ class MessagingRouter {
     }
   }
 
-  static void _openConversation(NavigatorState navigator, String conversationId) {
+  static Future<void> _openConversation(
+      NavigatorState navigator, String conversationId) async {
     final cache = MessageCacheService.instance;
     final conversations = cache.loadConversations();
 
@@ -53,19 +55,34 @@ class MessagingRouter {
     }
 
     if (conversation == null) {
+      final repo = MessagingRepository();
+      if (await repo.isBackendAvailable) {
+        final res = await repo.fetchConversation(conversationId);
+        if (res.success && res.data != null) {
+          conversation = res.data;
+        }
+      }
+    }
+
+    if (conversation == null) {
       // Reconstruct a shell from a direct peer id.
       final peerId = conversationId.startsWith('direct_')
           ? conversationId.substring('direct_'.length)
           : conversationId;
-      final peer = StudentContact(id: peerId, name: 'Student');
+      final peer = StudentContact(
+        id: peerId,
+        name: 'Faculty',
+        isFaculty: true,
+      );
       conversation = ChatConversation(
         id: conversationId,
         peer: peer,
         createdAt: DateTime.now(),
       );
-      cache.upsertConversation(conversation);
+      await cache.upsertConversation(conversation);
     }
 
+    if (!navigator.mounted) return;
     navigator.push(
       MaterialPageRoute(builder: (_) => ChatScreen(conversation: conversation!)),
     );

@@ -706,6 +706,7 @@ class StudentBusTransit {
   final DateTime? reachedAt;
   final DateTime? deboardedAt;
   final bool isServerStream;
+  final List<Map<String, dynamic>> recentEvents;
 
   const StudentBusTransit({
     required this.childId,
@@ -735,6 +736,7 @@ class StudentBusTransit {
     this.reachedAt,
     this.deboardedAt,
     this.isServerStream = false,
+    this.recentEvents = const [],
   });
 
   factory StudentBusTransit.fromJson(
@@ -743,62 +745,165 @@ class StudentBusTransit {
         v is num ? v.toDouble() : (double.tryParse('$v') ?? fallback);
     int integer(dynamic v, int fallback) =>
         v is num ? v.toInt() : (int.tryParse('$v') ?? fallback);
+
+    final busMap = json['bus'] is Map
+        ? Map<String, dynamic>.from(json['bus'] as Map)
+        : const <String, dynamic>{};
+    final activeTripRaw = json['active_trip'];
+    final tripMap = activeTripRaw is Map
+        ? Map<String, dynamic>.from(activeTripRaw)
+        : const <String, dynamic>{};
+    final locMap = json['current_location'] is Map
+        ? Map<String, dynamic>.from(json['current_location'] as Map)
+        : const <String, dynamic>{};
+    final destLocMap = json['destination_location'] is Map
+        ? Map<String, dynamic>.from(json['destination_location'] as Map)
+        : const <String, dynamic>{};
+    final recentEventsRaw = json['recent_events'] is List
+        ? (json['recent_events'] as List)
+        : const [];
+    final recentEvents = recentEventsRaw
+        .whereType<Map>()
+        .map((e) => Map<String, dynamic>.from(e))
+        .toList();
+
     final rawStops = json['stops'] is List ? (json['stops'] as List) : const [];
     final stops = rawStops
         .whereType<Map>()
         .map((s) => StudentTransitStop(
               stopId: (s['stop_id'] ?? s['id'] ?? '').toString(),
-              name: (s['name'] ?? '').toString(),
-              scheduledTime: (s['scheduled_time'] ?? '').toString(),
-              isCompleted: s['is_completed'] == true,
-              isNext: s['is_next'] == true,
+              name: (s['name'] ?? s['stop_name'] ?? s['title'] ?? '').toString(),
+              scheduledTime:
+                  (s['scheduled_time'] ?? s['eta'] ?? s['arrival_time'] ?? '')
+                      .toString(),
+              isCompleted:
+                  s['is_completed'] == true || s['completed'] == true,
+              isNext: s['is_next'] == true ||
+                  s['current'] == true ||
+                  s['is_current'] == true,
               progressFraction: dbl(s['progress_fraction'], 0.0),
             ))
         .toList();
-    final rawStage = (json['stage'] ?? 'in_transit').toString().toLowerCase();
+
+    final rawStage =
+        (json['stage'] ?? json['status'] ?? tripMap['status'] ?? 'in_transit')
+            .toString()
+            .toLowerCase();
     final stage = switch (rawStage) {
       'boarded' => TransitStage.boarded,
       'approaching_campus' || 'approaching' => TransitStage.approachingCampus,
-      'dropped_at_campus' => TransitStage.droppedAtCampus,
+      'dropped_at_campus' || 'dropped' => TransitStage.droppedAtCampus,
       'reached_school' => TransitStage.reachedSchool,
       'reached_home' => TransitStage.reachedHome,
       _ => TransitStage.inTransit,
     };
     final destType =
-        (json['destination_type'] ?? 'school').toString().toLowerCase() ==
+        (json['destination_type'] ?? tripMap['destination_type'] ?? 'school')
+                    .toString()
+                    .toLowerCase() ==
                 'home'
             ? TransitDestinationType.home
             : TransitDestinationType.school;
 
+    final hasActiveTrip = json['is_on_bus'] == true ||
+        activeTripRaw == true ||
+        (tripMap.isNotEmpty &&
+            tripMap['active'] != false &&
+            tripMap['is_active'] != false) ||
+        rawStage == 'boarded' ||
+        rawStage == 'in_transit' ||
+        rawStage == 'approaching_campus' ||
+        rawStage == 'approaching';
+
     return StudentBusTransit(
-      childId: (json['child_id'] ?? childId).toString(),
-      isOnBus: json['is_on_bus'] == true,
-      busNumber: (json['bus_number'] ?? '').toString(),
-      vehiclePlate: (json['vehicle_plate'] ?? '').toString(),
-      routeName: (json['route_name'] ?? '').toString(),
-      driverName: (json['driver_name'] ?? '').toString(),
-      driverPhone: (json['driver_phone'] ?? '').toString(),
-      driverRating: (json['driver_rating'] ?? '4.9').toString(),
-      driverExperience: (json['driver_experience'] ?? '8 Yrs Exp').toString(),
-      rfidCardNumber: (json['rfid_card_number'] ?? '').toString(),
-      boardedAt: DateTime.tryParse((json['boarded_at'] ?? '').toString()) ??
+      childId: (json['child_id'] ?? json['student_id'] ?? childId).toString(),
+      isOnBus: hasActiveTrip,
+      busNumber: (json['bus_number'] ??
+              busMap['bus_number'] ??
+              busMap['number'] ??
+              busMap['name'] ??
+              '')
+          .toString(),
+      vehiclePlate: (json['vehicle_plate'] ??
+              busMap['vehicle_plate'] ??
+              busMap['plate_number'] ??
+              busMap['registration_number'] ??
+              '')
+          .toString(),
+      routeName: (json['route_name'] ??
+              tripMap['route_name'] ??
+              busMap['route_name'] ??
+              '')
+          .toString(),
+      driverName:
+          (json['driver_name'] ?? busMap['driver_name'] ?? '').toString(),
+      driverPhone:
+          (json['driver_phone'] ?? busMap['driver_phone'] ?? '').toString(),
+      driverRating:
+          (json['driver_rating'] ?? busMap['driver_rating'] ?? '4.9')
+              .toString(),
+      driverExperience: (json['driver_experience'] ??
+              busMap['driver_experience'] ??
+              '8 Yrs Exp')
+          .toString(),
+      rfidCardNumber: (json['rfid_card_number'] ??
+              busMap['rfid_card_number'] ??
+              tripMap['rfid_card_number'] ??
+              '')
+          .toString(),
+      boardedAt: DateTime.tryParse(
+              (json['boarded_at'] ?? tripMap['boarded_at'] ?? '').toString()) ??
           DateTime.now(),
-      pickupLocation: (json['pickup_location'] ?? '').toString(),
-      destinationCampus: (json['destination_campus'] ?? '').toString(),
-      estimatedMinutes: integer(json['estimated_minutes'], 0),
-      remainingKm: dbl(json['remaining_km'], 0.0),
-      currentSpeed: dbl(json['current_speed'], 0.0),
-      progressFraction: dbl(json['progress_fraction'], 0.0),
+      pickupLocation:
+          (json['pickup_location'] ?? tripMap['pickup_location'] ?? '')
+              .toString(),
+      destinationCampus:
+          (json['destination_campus'] ?? tripMap['destination_campus'] ?? '')
+              .toString(),
+      estimatedMinutes: integer(
+        json['estimated_minutes'] ??
+            json['eta_minutes'] ??
+            tripMap['eta_minutes'],
+        0,
+      ),
+      remainingKm: dbl(json['remaining_km'] ?? tripMap['remaining_km'], 0.0),
+      currentSpeed: dbl(
+        json['current_speed'] ?? locMap['speed'] ?? busMap['speed'],
+        0.0,
+      ),
+      progressFraction:
+          dbl(json['progress_fraction'] ?? tripMap['progress_fraction'], 0.0),
       stops: stops,
       stage: stage,
       destinationType: destType,
-      currentLat: dbl(json['current_lat'], 12.8912),
-      currentLng: dbl(json['current_lng'], 77.6495),
-      destLat: dbl(json['dest_lat'], 12.8452),
-      destLng: dbl(json['dest_lng'], 77.6602),
-      reachedAt: DateTime.tryParse((json['reached_at'] ?? '').toString()),
-      deboardedAt: DateTime.tryParse((json['deboarded_at'] ?? '').toString()),
+      currentLat: dbl(
+        json['current_lat'] ?? locMap['lat'] ?? locMap['latitude'],
+        12.8912,
+      ),
+      currentLng: dbl(
+        json['current_lng'] ??
+            locMap['lng'] ??
+            locMap['lon'] ??
+            locMap['longitude'],
+        77.6495,
+      ),
+      destLat: dbl(
+        json['dest_lat'] ?? destLocMap['lat'] ?? destLocMap['latitude'],
+        12.8452,
+      ),
+      destLng: dbl(
+        json['dest_lng'] ??
+            destLocMap['lng'] ??
+            destLocMap['lon'] ??
+            destLocMap['longitude'],
+        77.6602,
+      ),
+      reachedAt: DateTime.tryParse(
+          (json['reached_at'] ?? tripMap['reached_at'] ?? '').toString()),
+      deboardedAt: DateTime.tryParse(
+          (json['deboarded_at'] ?? tripMap['deboarded_at'] ?? '').toString()),
       isServerStream: true,
+      recentEvents: recentEvents,
     );
   }
 

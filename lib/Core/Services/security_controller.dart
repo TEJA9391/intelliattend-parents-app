@@ -236,6 +236,9 @@ class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
 
       final user = FirebaseAuth.instance.currentUser;
       if (user != null) {
+        final isRooted = reason.toUpperCase().contains('ROOT');
+        final isTampered =
+            reason.toUpperCase().contains('TAMPER') || !isRooted;
         try {
           await ApiClient().dio.post(
             '/api/v1/parent/device/compromised',
@@ -245,6 +248,8 @@ class SecurityController extends ChangeNotifier with WidgetsBindingObserver {
             }),
             data: {
               'device_id': deviceId,
+              'rooted': isRooted,
+              'tampered': isTampered,
               'reason': reason,
               'details': {
                 'email': user.email,

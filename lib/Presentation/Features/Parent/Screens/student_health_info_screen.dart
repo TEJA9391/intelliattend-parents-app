@@ -23,7 +23,6 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
   late TextEditingController _chronicConditionsController;
   late TextEditingController _dailyMedsController;
   late TextEditingController _criticalDirectivesController;
-  late bool _isOrganDonor;
 
   late TextEditingController _heightController;
   late TextEditingController _weightController;
@@ -66,7 +65,6 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
     _dailyMedsController = TextEditingController(text: record.dailyMedications);
     _criticalDirectivesController =
         TextEditingController(text: record.criticalDirectives);
-    _isOrganDonor = record.isOrganDonor;
 
     _heightController = TextEditingController(text: record.heightCm);
     _weightController = TextEditingController(text: record.weightKg);
@@ -121,9 +119,6 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
       fillIfEmpty(_doctorNameController, record.primaryDoctorName);
       fillIfEmpty(_doctorPhoneController, record.primaryDoctorPhone);
       fillIfEmpty(_preferredHospitalController, record.preferredHospital);
-      if (record.isOrganDonor) {
-        _isOrganDonor = true;
-      }
     });
   }
 
@@ -162,7 +157,6 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
       chronicConditions: _chronicConditionsController.text.trim(),
       dailyMedications: _dailyMedsController.text.trim(),
       criticalDirectives: _criticalDirectivesController.text.trim(),
-      isOrganDonor: _isOrganDonor,
       heightCm: _heightController.text.trim(),
       weightKg: _weightController.text.trim(),
       dietaryNeeds: _dietaryNeedsController.text.trim(),
@@ -412,58 +406,6 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
                     hintText: 'Enter first-aid instructions',
                     icon: Icons.assignment_late_outlined,
                     maxLines: 2,
-                  ),
-
-                  const SizedBox(height: 16),
-
-                  // Organ Donor Toggle
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: AppTheme.surface(context),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppTheme.border(context)),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(Icons.favorite_rounded,
-                                size: 20, color: primaryColor),
-                            const SizedBox(width: 10),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Organ Donor Status',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppTheme.text(context),
-                                  ),
-                                ),
-                                Text(
-                                  _isOrganDonor ? 'Registered Organ Donor' : 'Not Registered',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: AppTheme.textSecondary(context),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
-                        Switch.adaptive(
-                          value: _isOrganDonor,
-                          activeThumbColor: primaryColor,
-                          onChanged: (val) {
-                            setState(() => _isOrganDonor = val);
-                          },
-                        ),
-                      ],
-                    ),
                   ),
                 ],
               ),

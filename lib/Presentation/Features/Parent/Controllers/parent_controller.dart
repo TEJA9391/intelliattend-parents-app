@@ -1,16 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'package:dio/dio.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../Core/Models/websocket_event.dart';
 import '../../../../Core/Network/api_client.dart';
+import '../../../../Core/Services/hardware_service.dart';
 import '../../../../Core/Services/key_enrollment_service.dart';
-import '../../../../Data/Repositories/auth_repository.dart';
+import '../../../../Data/Services/messaging_identity.dart';
 import '../../../../Services/faculty_service.dart';
 import '../../../../Services/notification_service.dart';
 import '../../../../Services/parent_secure_storage.dart';
+import '../../../../Services/persistence_service.dart';
 import '../../../../Services/sync_fcm_handler.dart';
 import '../../../../Services/websocket_service.dart';
 import '../../../../Theme/theme_controller.dart';
@@ -77,7 +82,7 @@ class ParentController extends ChangeNotifier {
               rollNumber: '08',
               program: 'Class 4',
               semester: 'Section C',
-              avatarUrl: 'preset:aarav',
+              avatarUrl: 'preset:tech_boy',
               bloodGroup: 'A+ve',
               mentorName: 'Mrs. Meera Roy (Class Teacher)',
               mentorPhone: '+91 98450 44556',
@@ -188,6 +193,7 @@ class ParentController extends ChangeNotifier {
   void setParentName(String name, {bool save = true}) {
     final clean = name.trim();
     _parentName = clean;
+    MessagingIdentity.setParentName(clean);
 
     if (clean.isNotEmpty && !_hasServerChildren) {
       final parts =
@@ -260,6 +266,36 @@ class ParentController extends ChangeNotifier {
       // 1. Sync any locally queued offline changes first
       await syncPendingProfileChanges();
 
+      // 1b. Refresh current authenticated parent profile & linked students
+      //     from /api/v1/parent/auth/me in the background (best-effort; never
+      //     logs out when offline, timed out, or unimplemented).
+      try {
+        final meRes = await dio.get('/api/v1/parent/auth/me');
+        if (meRes.statusCode == 200 && meRes.data is Map) {
+          final raw = meRes.data['data'] is Map ? meRes.data['data'] : meRes.data;
+          final data = Map<String, dynamic>.from(raw as Map);
+          final userMap = data['user'] is Map
+              ? Map<String, dynamic>.from(data['user'] as Map)
+              : null;
+          final guardianRaw = data['guardian'] is Map
+              ? Map<String, dynamic>.from(data['guardian'] as Map)
+              : (userMap ??
+                  (data['name'] != null || data['full_name'] != null
+                      ? data
+                      : null));
+          if (guardianRaw != null) {
+            await _applyGuardianServerData(guardianRaw);
+          }
+          final studentsRaw =
+              data['students'] ?? data['children'] ?? data['items'];
+          if (studentsRaw is List) {
+            await _applyServerChildrenList(studentsRaw);
+          }
+        }
+      } catch (e) {
+        debugPrint('[ParentSync] auth/me refresh skipped/offline: $e');
+      }
+
       // 2. Fetch guardian info from server
       try {
         final res = await dio.get('/api/v1/parent/guardian');
@@ -276,32 +312,20 @@ class ParentController extends ChangeNotifier {
       try {
         final res = await dio.get('/api/v1/parent/students');
         if (res.statusCode == 200) {
+          final nested = res.data is Map && res.data['data'] is Map
+              ? res.data['data'] as Map
+              : null;
           final raw = res.data is Map
-              ? ((res.data['data'] is Map
-                      ? res.data['data']['children']
-                      : null) ??
-                  res.data['children'] ??
+              ? (nested?['students'] ??
+                  nested?['items'] ??
+                  nested?['children'] ??
                   res.data['students'] ??
+                  res.data['items'] ??
+                  res.data['children'] ??
                   res.data['data'])
               : res.data;
           if (raw is List) {
-            final serverChildren = raw
-                .whereType<Map>()
-                .map((e) => ChildProfile.fromJson(Map<String, dynamic>.from(e)))
-                .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
-                .toList();
-            if (serverChildren.isNotEmpty) {
-              _children
-                ..clear()
-                ..addAll(serverChildren);
-              _hasServerChildren = true;
-              if (!_children.any((c) => c.id == _activeChildId)) {
-                _activeChildId = _children.first.id;
-              }
-              await ParentSecureStorage.writeLinkedChildrenJson(
-                jsonEncode(_children.map((c) => c.toJson()).toList()),
-              );
-            }
+            await _applyServerChildrenList(raw);
           }
         }
       } catch (e) {
@@ -463,7 +487,10 @@ class ParentController extends ChangeNotifier {
 
       // 5. Notices & Circulars
       try {
-        final res = await dio.get('/api/v1/parent/notices');
+        final res = await dio.get(
+          '/api/v1/parent/notices',
+          queryParameters: {'page': 1, 'per_page': 20},
+        );
         if (res.statusCode == 200) {
           final raw = res.data is Map
               ? (res.data['notices'] ?? res.data['data'] ?? res.data['items'])
@@ -567,13 +594,60 @@ class ParentController extends ChangeNotifier {
 
       unawaited(KeyEnrollmentService.synchronizeWithServer());
       if (!WebSocketService().isConnected) {
-        WebSocketService().connectAndJoinRoom(sessionId: '');
+        WebSocketService().connectMessaging();
       }
 
       notifyListeners();
     } catch (e) {
       debugPrint('[ParentSync] fetchProfileFromServer error: $e');
     }
+  }
+
+  Future<ChildProfile?> fetchStudentDetail(String childId) async {
+    try {
+      final res = await ApiClient().dio.get('/api/v1/parent/students/$childId');
+      if (res.statusCode == 200 && res.data is Map) {
+        final raw = res.data['data'] is Map
+            ? res.data['data']
+            : (res.data['student'] is Map ? res.data['student'] : res.data);
+        final profile = ChildProfile.fromJson(
+          Map<String, dynamic>.from(raw as Map),
+        );
+        if (profile.id.isNotEmpty) {
+          final idx = _children.indexWhere((c) => c.id == profile.id);
+          if (idx != -1) {
+            _children[idx] = profile;
+          } else {
+            _children.add(profile);
+          }
+          notifyListeners();
+          return profile;
+        }
+      }
+    } catch (e) {
+      debugPrint('[ParentSync] Student detail fetch failed for $childId: $e');
+    }
+    return null;
+  }
+
+  Future<void> _applyServerChildrenList(List raw) async {
+    final serverChildren = raw
+        .whereType<Map>()
+        .map((e) => ChildProfile.fromJson(Map<String, dynamic>.from(e)))
+        .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+        .toList();
+    if (serverChildren.isEmpty) return;
+
+    _children
+      ..clear()
+      ..addAll(serverChildren);
+    _hasServerChildren = true;
+    if (!_children.any((c) => c.id == _activeChildId)) {
+      _activeChildId = _children.first.id;
+    }
+    await ParentSecureStorage.writeLinkedChildrenJson(
+      jsonEncode(_children.map((c) => c.toJson()).toList()),
+    );
   }
 
   Future<void> _applyGuardianServerData(Map<String, dynamic> data) async {
@@ -903,10 +977,16 @@ class ParentController extends ChangeNotifier {
   final Map<String, List<SubjectAttendance>> _childSubjects = {};
   List<SubjectAttendance> get subjects => _childSubjects[_activeChildId] ?? [];
 
-  // Leave requests for active child
+  // Leave requests for active child (newest applications first)
   final List<LeaveRequest> _leaveRequests = [];
-  List<LeaveRequest> get activeChildLeaveRequests =>
-      _leaveRequests.where((l) => l.childId == _activeChildId).toList();
+  List<LeaveRequest> get activeChildLeaveRequests {
+    final list =
+        _leaveRequests.where((l) => l.childId == _activeChildId).toList();
+    list.sort((a, b) => b.appliedAt.compareTo(a.appliedAt));
+    return list;
+  }
+
+  Future<void> refreshActiveChildLeaves() => _fetchChildLeaves(_activeChildId);
 
   // College notices (global for parents)
   final List<CampusNotice> _notices = [];
@@ -1047,11 +1127,17 @@ class ParentController extends ChangeNotifier {
   void clearReadNotifications() {
     _notifications.removeWhere((n) => n.isRead && !n.isArchived);
     notifyListeners();
-    unawaited(ApiClient()
-        .dio
-        .delete('/api/v1/user/notifications/clear-read')
-        .then<void>((_) {})
-        .catchError((_) {}));
+    unawaited(() async {
+      try {
+        await ApiClient().dio.delete('/api/v1/user/notifications/clear-read');
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 405 || e.response?.statusCode == 404) {
+          try {
+            await ApiClient().dio.post('/api/v1/user/notifications/clear-read');
+          } catch (_) {}
+        }
+      } catch (_) {}
+    }());
   }
 
   void deleteNotification(String id) {
@@ -1363,13 +1449,27 @@ class ParentController extends ChangeNotifier {
       }
     } catch (_) {}
 
-    // Fallback to split endpoints
+    // Fallback to split endpoints (/attendance/today or alias /attendance/logs)
     try {
-      final res =
-          await dio.get('/api/v1/parent/students/$childId/attendance/today');
+      Response<dynamic> res;
+      try {
+        res = await dio
+            .get('/api/v1/parent/students/$childId/attendance/today');
+      } on DioException catch (e) {
+        final code = e.response?.statusCode;
+        if (code == 404 || code == 405) {
+          res = await dio
+              .get('/api/v1/parent/students/$childId/attendance/logs');
+        } else {
+          rethrow;
+        }
+      }
       if (res.statusCode == 200) {
         final raw = res.data is Map
-            ? (res.data['periods'] ?? res.data['data'] ?? res.data['items'])
+            ? (res.data['periods'] ??
+                res.data['logs'] ??
+                res.data['data'] ??
+                res.data['items'])
             : res.data;
         if (raw is List) {
           _childTodayClasses[childId] = raw
@@ -1424,7 +1524,10 @@ class ParentController extends ChangeNotifier {
   Future<void> _refreshInboxAndNotices() async {
     final dio = ApiClient().dio;
     try {
-      final res = await dio.get('/api/v1/parent/notices');
+      final res = await dio.get(
+        '/api/v1/parent/notices',
+        queryParameters: {'page': 1, 'per_page': 20},
+      );
       if (res.statusCode == 200) {
         final raw = res.data is Map
             ? (res.data['notices'] ?? res.data['data'] ?? res.data['items'])
@@ -1580,6 +1683,13 @@ class ParentController extends ChangeNotifier {
       case WsEventType.parentNotification:
         unawaited(_refreshInboxAndNotices());
 
+      case WsEventType.parentConnected:
+        if (kDebugMode) {
+          debugPrint(
+            '[ParentWS] Connected greeting for user=${data['user_id']} students=${data['student_ids']}',
+          );
+        }
+
       default:
         break;
     }
@@ -1598,7 +1708,13 @@ class ParentController extends ChangeNotifier {
         notifyListeners();
         return true;
       }
-    } catch (_) {}
+    } catch (_) {
+      if (!_hasServerChildren || leaveId.startsWith('leave_')) {
+        _leaveRequests.removeWhere((l) => l.id == leaveId);
+        notifyListeners();
+        return true;
+      }
+    }
     return false;
   }
 
@@ -1616,24 +1732,82 @@ class ParentController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Signs out the parent user, clears persisted session/verification state,
-  /// disconnects realtime sockets, and resets navigation to `/login`.
+  /// Explicit user-initiated logout only:
+  /// 1. `DELETE /api/v1/parent/device/enrollment/{deviceId}` (best effort)
+  /// 2. `POST /api/v1/parent/auth/logout` with `{fcm_token, device_id}` (best effort)
+  /// 3. `await FirebaseAuth.instance.signOut()` and wipe local session state.
   static Future<void> logout(BuildContext context) async {
+    final dio = ApiClient().dio;
+    final prefs = await SharedPreferences.getInstance();
+
+    String deviceId = '';
     try {
-      await AuthRepository(ApiClient()).signOut();
+      final snapshot = await HardwareService.getDeviceSnapshot()
+          .timeout(const Duration(seconds: 3));
+      if (snapshot.deviceId.isNotEmpty && snapshot.deviceId != 'error') {
+        deviceId = snapshot.deviceId;
+      }
+    } catch (_) {}
+
+    String fcmToken = prefs.getString('fcm_token') ?? '';
+    if (fcmToken.isEmpty) {
+      try {
+        fcmToken = await FirebaseMessaging.instance
+                .getToken()
+                .timeout(const Duration(seconds: 2)) ??
+            '';
+      } catch (_) {}
+    }
+
+    if (deviceId.isNotEmpty) {
+      try {
+        await dio
+            .delete(
+              '/api/v1/parent/device/enrollment/$deviceId',
+              options: Options(extra: {'retry_count': 2}),
+            )
+            .timeout(const Duration(seconds: 5));
+      } catch (_) {}
+    }
+
+    try {
+      await dio
+          .post(
+            '/api/v1/parent/auth/logout',
+            data: {
+              'fcm_token': fcmToken,
+              'device_id': deviceId,
+            },
+            options: Options(extra: {'retry_count': 2}),
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+
+    try {
+      WebSocketService().disconnect();
+    } catch (_) {}
+    try {
+      await FirebaseAuth.instance.signOut();
     } catch (_) {}
     try {
       FacultyService.clear();
     } catch (_) {}
     try {
-      WebSocketService().disconnect();
+      await PersistenceService.clearBackendToken();
+    } catch (_) {}
+    try {
+      await PersistenceService().clearAllData();
+    } catch (_) {}
+    try {
+      await KeyEnrollmentService.clearLocalState();
     } catch (_) {}
 
     await ParentSecureStorage.clearAll();
-    final prefs = await SharedPreferences.getInstance();
     for (final key in const [
       ...ParentSecureStorage.legacyGuardianPrefKeys,
       'parent_read_chats_v1',
+      'fcm_token',
+      'is_logged_in',
     ]) {
       await prefs.remove(key);
     }
@@ -1658,8 +1832,11 @@ class ParentController extends ChangeNotifier {
     required DateTime startDate,
     required DateTime endDate,
     required String reason,
+    List<String>? attachmentIds,
   }) {
     final childId = _activeChildId;
+    final startIso = startDate.toIso8601String().split('T').first;
+    final endIso = endDate.toIso8601String().split('T').first;
     final newLeave = LeaveRequest(
       id: 'leave_${DateTime.now().millisecondsSinceEpoch}',
       childId: childId,
@@ -1675,16 +1852,24 @@ class ParentController extends ChangeNotifier {
     _leaveRequests.insert(0, newLeave);
     notifyListeners();
 
-    unawaited(ApiClient()
-        .dio
-        .post('/api/v1/parent/students/$childId/leaves', data: {
-          'leave_type': leaveType,
-          'start_date': startDate.toIso8601String().split('T').first,
-          'end_date': endDate.toIso8601String().split('T').first,
-          'reason': reason,
-        })
-        .then<void>((_) {})
-        .catchError((_) {}));
+    unawaited(() async {
+      try {
+        await ApiClient().dio.post(
+          '/api/v1/parent/students/$childId/leaves',
+          data: {
+            'leave_type': leaveType,
+            'start_date': startIso,
+            'end_date': endIso,
+            'from_date': startIso,
+            'to_date': endIso,
+            'reason': reason,
+            if (attachmentIds != null && attachmentIds.isNotEmpty)
+              'attachment_ids': attachmentIds,
+          },
+        );
+        await _fetchChildLeaves(childId);
+      } catch (_) {}
+    }());
   }
 
   void _initMockData() {
@@ -1722,7 +1907,7 @@ class ParentController extends ChangeNotifier {
         rollNumber: '08',
         program: 'Class 4',
         semester: 'Section C',
-        avatarUrl: 'preset:aarav',
+        avatarUrl: 'preset:tech_boy',
         bloodGroup: 'A+ve',
         mentorName: 'Mrs. Meera Roy (Class Teacher)',
         mentorPhone: '+91 98450 44556',

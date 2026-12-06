@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:intelli_attend_faculty/Core/Models/websocket_event.dart';
 import 'package:intelli_attend_faculty/Data/Models/Messaging/messaging_models.dart';
 import 'package:intelli_attend_faculty/Data/Services/message_cache_service.dart';
-import 'package:intelli_attend_faculty/Services/faculty_service.dart';
+import 'package:intelli_attend_faculty/Data/Services/messaging_identity.dart';
 import 'package:intelli_attend_faculty/Services/websocket_service.dart';
 
 /// Realtime messaging bridge.
@@ -77,7 +77,7 @@ class ChatRealtimeService extends ChangeNotifier with WidgetsBindingObserver {
       case AppLifecycleState.resumed:
         if (_backgrounded) {
           _backgrounded = false;
-          _ws.connectMessaging(facultyEmail: FacultyService.canonicalId);
+          _ws.connectMessaging(facultyEmail: MessagingIdentity.currentUserId);
           _ws.sendPresence(isOnline: true);
         }
       default:
@@ -88,7 +88,7 @@ class ChatRealtimeService extends ChangeNotifier with WidgetsBindingObserver {
   /// Connects the messaging socket (idempotent) and broadcasts presence.
   void connect() {
     _observeLifecycle();
-    _ws.connectMessaging(facultyEmail: FacultyService.canonicalId);
+    _ws.connectMessaging(facultyEmail: MessagingIdentity.currentUserId);
     _ws.sendPresence(isOnline: true);
   }
 
@@ -113,6 +113,7 @@ class ChatRealtimeService extends ChangeNotifier with WidgetsBindingObserver {
       case WsEventType.presenceUpdate:
         _handlePresence(event.data);
       case WsEventType.callEvent:
+      case WsEventType.incomingCall:
         _handleCall(event.data);
       case WsEventType.conversationSync:
         _eventController.add(ChatRealtimeEvent.conversationSync(event.data));
@@ -125,7 +126,7 @@ class ChatRealtimeService extends ChangeNotifier with WidgetsBindingObserver {
     final convId = data['conversation_id']?.toString();
     final sender = data['sender_id']?.toString();
     if (convId == null || sender == null) return;
-    if (sender == FacultyService.canonicalId) return; // ignore own typing
+    if (MessagingIdentity.isSelf(sender)) return; // ignore own typing
     final current = Map<String, bool>.from(typingStatus.value);
     final isTyping = data['is_typing'] == true;
     if (isTyping) {
@@ -164,23 +165,34 @@ class ChatRealtimeService extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  void handleRemoteCallSignal(Map<String, dynamic> data) => _handleCall(data);
+
   void _handleCall(Map<String, dynamic> data) {
     final action = data['action']?.toString();
-    final callId = data['call_id']?.toString();
-    final sender = data['sender_id']?.toString();
+    final callId = (data['call_id'] ?? data['id'])?.toString();
+    final sender =
+        (data['sender_id'] ?? data['caller_id'] ?? data['from_user_id'])
+            ?.toString();
     final peerId = data['peer_id']?.toString() ?? sender;
+    final callerName =
+        (data['peer_name'] ?? data['caller_name'] ?? data['sender_name'])
+            ?.toString();
     final direction = data['call_direction']?.toString();
-    final isSelf = sender != null && sender == FacultyService.canonicalId;
+    final isSelf = MessagingIdentity.isSelf(sender);
 
-    final isIncomingAction =
-        action == 'incoming' || action == 'call_incoming' || action == 'call_request';
+    final rawEventType =
+        (data['type'] ?? data['event'] ?? '').toString().toLowerCase();
+    final isIncomingAction = rawEventType == 'incoming_call' ||
+        action == 'incoming' ||
+        action == 'call_incoming' ||
+        action == 'call_request';
 
     // Raise the shell-level incoming-call overlay only for real incoming
     // requests (skip echoes of our own outgoing calls).
     if (isIncomingAction && !isSelf && direction != 'outgoing' && peerId != null) {
       incomingCall.value = ChatCall(
         id: callId ?? 'call_${DateTime.now().millisecondsSinceEpoch}',
-        peer: _resolveCallPeer(peerId, data['peer_name']?.toString()),
+        peer: _resolveCallPeer(peerId, callerName),
         type: data['call_type']?.toString() == 'video' ? CallType.video : CallType.audio,
         direction: CallDirection.incoming,
         state: CallState.incoming,
@@ -248,6 +260,7 @@ class ChatRealtimeService extends ChangeNotifier with WidgetsBindingObserver {
     required String messageType,
     List<Map<String, dynamic>>? attachments,
     String? replyToMessageId,
+    String? localId,
   }) {
     _ws.sendChatMessage(
       conversationId: conversationId,
@@ -256,6 +269,7 @@ class ChatRealtimeService extends ChangeNotifier with WidgetsBindingObserver {
       messageType: messageType,
       attachments: attachments,
       replyToMessageId: replyToMessageId,
+      localId: localId,
     );
   }
 

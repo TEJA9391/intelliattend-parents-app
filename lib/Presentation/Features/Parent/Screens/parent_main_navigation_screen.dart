@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intelli_attend_faculty/Services/app_update_service.dart';
 import 'package:intelli_attend_faculty/Services/permission_service.dart';
+import '../../../../Services/chat_realtime_service.dart';
+import '../../../../Services/sync_fcm_handler.dart';
+import '../../../../Services/websocket_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
@@ -21,11 +25,22 @@ class ParentMainNavigationScreen extends StatefulWidget {
       _ParentMainNavigationScreenState();
 }
 
-class _ParentMainNavigationScreenState
-    extends State<ParentMainNavigationScreen> {
+class _ParentMainNavigationScreenState extends State<ParentMainNavigationScreen>
+    with WidgetsBindingObserver {
   int _currentIndex = 0;
   final Set<int> _mountedTabs = {0};
   DateTime? _lastBackPressTime;
+  late final ParentController _parentController;
+  StreamSubscription<String>? _transitTapSub;
+
+  void _openTransitForChild(String childId) {
+    if (!mounted) return;
+    final cleanId = childId.trim();
+    if (cleanId.isEmpty) return;
+    _onTabChange(0);
+    _parentController.switchChild(cleanId);
+    unawaited(_parentController.fetchChildTransit(cleanId));
+  }
 
   void _onTabChange(int index, [int subTab = 0]) {
     if (_currentIndex == index && _mountedTabs.contains(index)) return;
@@ -61,8 +76,22 @@ class _ParentMainNavigationScreenState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _parentController = ParentController();
+    if (widget.initialParentName != null &&
+        widget.initialParentName!.trim().isNotEmpty) {
+      _parentController.setParentName(widget.initialParentName!);
+    }
+    _transitTapSub = SyncFcmHandler.transitTaps.listen(_openTransitForChild);
+    final pendingTransitChildId = SyncFcmHandler.consumePendingTransitChildId();
+    WebSocketService().disconnect();
+    ChatRealtimeService.instance.connect();
+
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       _applySystemNavOverlay();
+      if (pendingTransitChildId != null && pendingTransitChildId.isNotEmpty) {
+        _openTransitForChild(pendingTransitChildId);
+      }
       await Future.delayed(const Duration(milliseconds: 350));
       if (mounted) {
         await PermissionService().requestFirstLoginPermissions();
@@ -71,6 +100,21 @@ class _ParentMainNavigationScreenState
         AppUpdateService.checkAndPromptUpdate(context);
       }
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_parentController.refreshActiveTransit());
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _transitTapSub?.cancel();
+    _parentController.dispose();
+    super.dispose();
   }
 
   @override
@@ -118,15 +162,8 @@ class _ParentMainNavigationScreenState
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: overlayStyle,
-        child: ChangeNotifierProvider(
-          create: (_) {
-            final c = ParentController();
-            if (widget.initialParentName != null &&
-                widget.initialParentName!.trim().isNotEmpty) {
-              c.setParentName(widget.initialParentName!);
-            }
-            return c;
-          },
+        child: ChangeNotifierProvider<ParentController>.value(
+          value: _parentController,
           child: Scaffold(
             backgroundColor: AppTheme.bg(context),
             extendBody: true,

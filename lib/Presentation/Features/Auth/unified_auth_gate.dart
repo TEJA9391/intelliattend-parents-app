@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intelli_attend_faculty/Core/Services/force_logout_service.dart';
 import 'package:intelli_attend_faculty/Core/config/app_config.dart';
 import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
 import 'package:intelli_attend_faculty/Theme/app_theme.dart';
@@ -120,10 +121,11 @@ class _UnifiedAuthGateState extends State<UnifiedAuthGate> {
         hasFirebaseSession || hasParentSession || hasDebugVerified;
 
     if (!hasSession) {
+      final pendingLogoutNotice = ForceLogoutService.consumePendingNotice();
       if (!mounted) return;
       setState(() {
         _phase = _BootPhase.parentNameVerification;
-        _bootMessage = null;
+        _bootMessage = pendingLogoutNotice;
       });
       _scheduleTimeSync();
       return;

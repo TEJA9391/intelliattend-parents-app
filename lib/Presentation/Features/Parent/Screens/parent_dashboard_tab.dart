@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -116,13 +117,29 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                   firstChild: StudentAcademicCard(
                     child: child,
                     transit: controller.activeChildTransit,
-                    onRfidBusTap: () => controller.tapRfidBoardBus(child.id),
+                    onRfidBusTap: () {
+                      unawaited(controller.fetchChildTransit(child.id));
+                      if (!controller.isChildIdOnBus(child.id)) {
+                        _showBusOfflineSheet(
+                          context,
+                          child,
+                          controller,
+                        );
+                      }
+                    },
                   ),
                   secondChild: controller.activeChildTransit != null
                       ? ZomatoBusTrackingCard(
                           child: child,
                           transit: controller.activeChildTransit!,
                           onDeboardTap: () {
+                            final active = controller.activeChildTransit;
+                            if (active != null &&
+                                active.isServerStream &&
+                                !active.isReached) {
+                              unawaited(controller.fetchChildTransit(child.id));
+                              return;
+                            }
                             controller.tapRfidDeboardBus(child.id);
                           },
                         )
@@ -459,6 +476,147 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showBusOfflineSheet(
+    BuildContext context,
+    ChildProfile child,
+    ParentController controller,
+  ) {
+    HapticFeedback.lightImpact();
+    final transit = controller.childTransit(child.id);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hasBusMeta =
+        transit != null && transit.isServerStream && transit.busNumber.isNotEmpty;
+
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.card(context),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Center(
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppTheme.border(ctx),
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: (isDark
+                              ? Colors.white
+                              : const Color(0xFF0F172A))
+                          .withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Icon(
+                      Icons.directions_bus_rounded,
+                      color: AppTheme.textSecondary(ctx),
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Bus Tracking Offline',
+                          style: GoogleFonts.plusJakartaSans(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.text(ctx),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          hasBusMeta
+                              ? '${transit.busNumber} • Not on active trip'
+                              : '${child.name} has not tapped on a bus yet',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: AppTheme.textSecondary(ctx),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: AppTheme.border(ctx).withValues(alpha: 0.4),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      'OFFLINE',
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppTheme.textSecondary(ctx),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppTheme.surface(ctx),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.border(ctx)),
+                ),
+                child: Text(
+                  'Live bus GPS & route map starts automatically once ${child.name}\'s RFID card is tapped on the Bus NFC device.',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    height: 1.4,
+                    color: AppTheme.textSecondary(ctx),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    unawaited(controller.fetchChildTransit(child.id));
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF0D9488),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Check Live Bus Status'),
+                ),
               ),
             ],
           ),

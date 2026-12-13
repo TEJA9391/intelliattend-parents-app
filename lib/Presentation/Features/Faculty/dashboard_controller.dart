@@ -880,6 +880,7 @@ class DashboardController with ChangeNotifier, WidgetsBindingObserver {
       case WsEventType.attendanceAlert:
       case WsEventType.leaveStatusUpdated:
       case WsEventType.parentNotification:
+      case WsEventType.sessionRevoked:
       case WsEventType.unknown:
         break;
     }

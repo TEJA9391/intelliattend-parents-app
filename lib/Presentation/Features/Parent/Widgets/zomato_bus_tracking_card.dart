@@ -369,7 +369,13 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                             ),
                             const SizedBox(width: 5),
                             Text(
-                              transit.isReached ? 'Stopped' : 'In Transit',
+                              transit.isReached
+                                  ? 'Stopped'
+                                  : (transit.isServerStream
+                                      ? (transit.isVehicleMoving
+                                          ? 'Moving • ${transit.currentSpeed.toStringAsFixed(0)} km/h'
+                                          : 'Halted • 0 km/h')
+                                      : 'In Transit'),
                               style: const TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.bold,
@@ -518,16 +524,24 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                         children: [
                           Text(
                             transit.isReached
-                                ? (transit.destinationType == TransitDestinationType.school
+                                ? (transit.destinationType ==
+                                        TransitDestinationType.school
                                     ? 'Reached School!'
                                     : 'Reached Home!')
-                                : 'Arriving in ~${transit.estimatedMinutes} mins',
+                                : (transit.estimatedMinutes <= 0 &&
+                                        transit.isServerStream)
+                                    ? 'Live GPS Tracking Active'
+                                    : 'Arriving in ~${transit.estimatedMinutes} mins',
                             style: TextStyle(
                               fontSize: 17,
                               fontWeight: FontWeight.w800,
                               color: transit.isReached
-                                  ? (isDark ? const Color(0xFF34D399) : const Color(0xFF059669))
-                                  : (isDark ? Colors.white : const Color(0xFF0F172A)),
+                                  ? (isDark
+                                      ? const Color(0xFF34D399)
+                                      : const Color(0xFF059669))
+                                  : (isDark
+                                      ? Colors.white
+                                      : const Color(0xFF0F172A)),
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -536,6 +550,22 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                             const SizedBox(height: 2),
                             Text(
                               'Bus arrived • Tap Pass on Bus to exit',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: AppTheme.textSecondary(context),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ] else if (transit.isServerStream &&
+                              (transit.pickupLocation.isNotEmpty ||
+                                  !transit.hasValidGps)) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              !transit.hasValidGps
+                                  ? 'Awaiting GPS signal from bus device'
+                                  : 'Started from ${transit.pickupLocation}${transit.currentSpeed > 0 ? ' • ${transit.currentSpeed.toStringAsFixed(0)} km/h' : ''}',
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
@@ -612,7 +642,9 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              transit.driverName,
+                              transit.driverName.trim().isNotEmpty
+                                  ? transit.driverName
+                                  : 'Transport Crew',
                               style: TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.bold,
@@ -623,7 +655,11 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              'Bus Driver • ${transit.driverPhone}',
+                              transit.driverPhone.trim().isNotEmpty
+                                  ? 'Bus Driver • ${transit.driverPhone}'
+                                  : (transit.busNumber.trim().isNotEmpty
+                                      ? 'Bus ${transit.busNumber}${transit.pickupLocation.trim().isNotEmpty ? ' • ${transit.pickupLocation}' : ''}'
+                                      : 'Live Bus Telemetry'),
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
@@ -635,23 +671,24 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                           ],
                         ),
                       ),
-                      // Call Driver Button
-                      IconButton(
-                        onPressed: () => _callDriver(transit.driverPhone),
-                        style: IconButton.styleFrom(
-                          backgroundColor:
-                              const Color(0xFF10B981).withValues(alpha: 0.15),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                      if (transit.driverPhone.trim().isNotEmpty)
+                        // Call Driver Button
+                        IconButton(
+                          onPressed: () => _callDriver(transit.driverPhone),
+                          style: IconButton.styleFrom(
+                            backgroundColor:
+                                const Color(0xFF10B981).withValues(alpha: 0.15),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(10),
+                            ),
                           ),
+                          icon: const Icon(
+                            Icons.phone_in_talk_rounded,
+                            size: 18,
+                            color: Color(0xFF10B981),
+                          ),
+                          tooltip: 'Call Driver',
                         ),
-                        icon: const Icon(
-                          Icons.phone_in_talk_rounded,
-                          size: 18,
-                          color: Color(0xFF10B981),
-                        ),
-                        tooltip: 'Call Driver',
-                      ),
                     ],
                   ),
                 ),

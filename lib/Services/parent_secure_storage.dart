@@ -31,12 +31,16 @@ class ParentSecureStorage {
   static const String _keyHealthChildIds = 'parent_health_child_ids_v1';
   static const String _keySessionToken = 'parent_session_token_v1';
   static const String _keySessionExpiresAt = 'parent_session_expires_at_v1';
+  static const String _keyAuthSessionId = 'auth_session_id_v1';
   static const String _keyVerifiedAccountUid = 'parent_verified_account_uid';
   static const String _keyLeaveConfirmPin = 'parent_leave_confirm_pin_v1';
+
+  static String? _cachedAuthSessionId;
 
   static const List<String> _sessionKeys = [
     _keySessionToken,
     _keySessionExpiresAt,
+    _keyAuthSessionId,
   ];
 
   static const List<String> legacyGuardianPrefKeys = [
@@ -134,7 +138,31 @@ class ParentSecureStorage {
     return true;
   }
 
+  static Future<void> setAuthSessionId(String? sessionId) async {
+    final normalized = sessionId?.trim();
+    final effective =
+        (normalized == null || normalized.isEmpty) ? null : normalized;
+    _cachedAuthSessionId = effective;
+    await _write(_keyAuthSessionId, effective);
+  }
+
+  static Future<String?> getAuthSessionId() async {
+    if (_cachedAuthSessionId != null && _cachedAuthSessionId!.isNotEmpty) {
+      return _cachedAuthSessionId;
+    }
+    final stored = (await _read(_keyAuthSessionId))?.trim();
+    _cachedAuthSessionId =
+        (stored == null || stored.isEmpty) ? null : stored;
+    return _cachedAuthSessionId;
+  }
+
+  static Future<void> clearAuthSessionId() async {
+    _cachedAuthSessionId = null;
+    await _write(_keyAuthSessionId, null);
+  }
+
   static Future<void> clearSessionToken() async {
+    _cachedAuthSessionId = null;
     await Future.wait(_sessionKeys.map((key) => _write(key, null)));
   }
 
@@ -399,6 +427,7 @@ class ParentSecureStorage {
 
   /// Clears all encrypted parent identity, linkage, health, and cached gate-pass keys.
   static Future<void> clearAll({List<String> childIds = const []}) async {
+    _cachedAuthSessionId = null;
     final trackedHealthIds = await _readTrackedHealthChildIds();
     final allChildIds = {...childIds, ...trackedHealthIds};
     final keysToDelete = <String>[

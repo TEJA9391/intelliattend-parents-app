@@ -2,11 +2,13 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
+import 'package:intelli_attend_faculty/Core/Services/key_enrollment_service.dart';
 import 'package:intelli_attend_faculty/Services/faculty_service.dart';
 import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
 import 'package:intelli_attend_faculty/Services/persistence_service.dart';
 import 'package:intelli_attend_faculty/Services/websocket_service.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Auth/login_screen.dart';
+import 'package:intelli_attend_faculty/main.dart';
 
 /// Reasons the server may force-eject this client. Mirrors the Student app
 /// enum so audit logs and UX strings stay aligned across roles.
@@ -36,6 +38,14 @@ class ForceLogoutService {
 
   static BuildContext? _navigatorContext;
   static bool _isExecuting = false;
+  static String? _pendingNotice;
+
+  /// Consumes any logout reason message once UnifiedAuthGate lands on login.
+  static String? consumePendingNotice() {
+    final msg = _pendingNotice;
+    _pendingNotice = null;
+    return msg;
+  }
 
   /// Wired from `main.dart` `MaterialApp.builder` so the service can navigate
   /// from outside the widget tree (interceptor callbacks have no context).
@@ -93,6 +103,12 @@ class ForceLogoutService {
       try {
         await HardwareService.deleteKeyPair();
       } catch (_) {}
+      try {
+        HardwareService.clearCache();
+      } catch (_) {}
+      try {
+        await KeyEnrollmentService.clearLocalState();
+      } catch (_) {}
 
       // 5. Remove the local login flag explicitly in case prefs.clear() was
       //    partially blocked by the platform.
@@ -101,6 +117,7 @@ class ForceLogoutService {
         await prefs.remove('is_logged_in');
       } catch (_) {}
 
+      _pendingNotice = notice;
       _navigateToLogin(notice);
     } finally {
       _isExecuting = false;
@@ -110,7 +127,7 @@ class ForceLogoutService {
   String _defaultMessage(ForceLogoutReason reason) {
     switch (reason) {
       case ForceLogoutReason.sessionRevoked:
-        return 'Your session has been terminated. Please log in again.';
+        return 'This device was signed out from another device';
       case ForceLogoutReason.deviceMismatch:
         return 'Security violation: Device mismatch detected. Use your registered device.';
       case ForceLogoutReason.accountBlocked:
@@ -127,21 +144,24 @@ class ForceLogoutService {
   }
 
   void _navigateToLogin(String message) {
-    final ctx = _navigatorContext;
-    if (ctx == null || !ctx.mounted) {
-      debugPrint('⚠️ ForceLogoutService: No navigator context, cannot redirect to login');
+    final nav = IntelliAttendApp.navigatorKey.currentState ??
+        (_navigatorContext != null && _navigatorContext!.mounted
+            ? Navigator.maybeOf(_navigatorContext!, rootNavigator: true)
+            : null);
+    if (nav == null) {
+      debugPrint('⚠️ ForceLogoutService: No navigator state, cannot redirect to login');
       return;
     }
 
     try {
       // `/login` rebuilds UnifiedAuthGate, which re-runs the authenticated
       // boot sequence and cannot be bypassed with a back gesture.
-      Navigator.of(ctx, rootNavigator: true).pushNamedAndRemoveUntil(
+      nav.pushNamedAndRemoveUntil(
         '/login',
         (route) => false,
       );
     } catch (_) {
-      Navigator.of(ctx, rootNavigator: true).pushAndRemoveUntil(
+      nav.pushAndRemoveUntil(
         MaterialPageRoute(
           builder: (_) => LoginScreen(initialError: message),
           settings: const RouteSettings(name: 'LoginScreen'),
@@ -151,7 +171,8 @@ class ForceLogoutService {
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!ctx.mounted) return;
+      final ctx = IntelliAttendApp.navigatorKey.currentContext ?? _navigatorContext;
+      if (ctx == null || !ctx.mounted) return;
       final messenger = ScaffoldMessenger.maybeOf(ctx);
       messenger
         ?..hideCurrentSnackBar()

@@ -14,7 +14,7 @@ class ApiClient {
   }
   ApiClient._internal();
 
-  static const _defaultBaseUrl = 'https://api-dev.balaseetharamanjaneyulu.com';
+  static const _defaultBaseUrl = 'http://192.168.0.106:8000';
 
   String _baseUrl = '';
   String get baseUrl => _baseUrl;
@@ -130,6 +130,18 @@ class RetryInterceptor extends Interceptor {
     if (err.type == DioExceptionType.connectionTimeout ||
         err.type == DioExceptionType.receiveTimeout ||
         err.type == DioExceptionType.connectionError) {
+      if (!kReleaseMode) {
+        final fallback = dotenv.env['API_FALLBACK_URL'] ?? 'http://127.0.0.1:8000';
+        if (fallback.isNotEmpty && _dio.options.baseUrl != fallback) {
+          try {
+            final probe = await _dio.getUri(Uri.parse('$fallback/api/v1/health'));
+            if (probe.statusCode == 200) {
+              ApiClient().updateBaseUrl(fallback);
+              err.requestOptions.baseUrl = fallback;
+            }
+          } catch (_) {}
+        }
+      }
       await Future.delayed(Duration(seconds: (retries + 1) * 2));
       err.requestOptions.extra['retry_count'] = retries + 1;
       try {

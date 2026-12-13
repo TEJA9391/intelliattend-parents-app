@@ -28,12 +28,14 @@ class AuthStatusResponse {
 class VerifySessionResponse {
   final String status;
   final String? authStatus;
+  final String? sessionId;
   final String? errorCode;
   final String? message;
 
   VerifySessionResponse({
     required this.status,
     this.authStatus,
+    this.sessionId,
     this.errorCode,
     this.message,
   });
@@ -44,11 +46,21 @@ class VerifySessionResponse {
   bool get isRegistrationRequired => status == 'registration_required';
 
   factory VerifySessionResponse.fromJson(Map<String, dynamic> json) {
+    final data = json['data'] is Map ? json['data'] as Map : null;
+    final rawSessionId =
+        (json['session_id'] ?? data?['session_id'])?.toString().trim();
     return VerifySessionResponse(
-      status: json['status'] as String? ?? 'error',
-      authStatus: json['auth_status'] as String?,
-      errorCode: json['error_code']?.toString(),
-      message: json['message'] as String?,
+      status: json['status'] as String? ??
+          data?['status'] as String? ??
+          'error',
+      authStatus:
+          json['auth_status'] as String? ?? data?['auth_status'] as String?,
+      sessionId: (rawSessionId != null && rawSessionId.isNotEmpty)
+          ? rawSessionId
+          : null,
+      errorCode:
+          json['error_code']?.toString() ?? data?['error_code']?.toString(),
+      message: json['message'] as String? ?? data?['message'] as String?,
     );
   }
 }

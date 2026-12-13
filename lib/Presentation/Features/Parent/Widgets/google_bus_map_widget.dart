@@ -3,6 +3,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../Models/parent_models.dart';
+import '../../../../Services/road_route_service.dart';
+import 'google_bus_map_markers.dart';
 
 enum MapTileProvider {
   googleRoadmap,
@@ -22,6 +24,8 @@ class GoogleBusMapWidget extends StatefulWidget {
   final MapController? mapController;
   final MapTileProvider tileProvider;
   final ValueChanged<MapTileProvider>? onTileProviderChanged;
+  final bool autoFollow;
+  final VoidCallback? onUserPan;
 
   const GoogleBusMapWidget({
     super.key,
@@ -33,6 +37,8 @@ class GoogleBusMapWidget extends StatefulWidget {
     this.mapController,
     this.tileProvider = MapTileProvider.googleRoadmap,
     this.onTileProviderChanged,
+    this.autoFollow = true,
+    this.onUserPan,
   });
 
   @override
@@ -40,13 +46,17 @@ class GoogleBusMapWidget extends StatefulWidget {
 }
 
 class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late final MapController _internalMapController;
   MapController get _mapController => widget.mapController ?? _internalMapController;
 
   late final AnimationController _pulseController;
   late final Animation<double> _pulseAnimation;
+  late final AnimationController _moveController;
   late MapTileProvider _currentTileProvider;
+  LatLng? _animFromLoc;
+  LatLng? _animToLoc;
+  double _bearingDegrees = 0;
 
   @override
   void initState() {
@@ -61,6 +71,15 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
       parent: _pulseController,
       curve: Curves.easeOutQuad,
     );
+    _moveController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
+    if (widget.transit.hasValidGps) {
+      final loc = _getBusLocation();
+      _animFromLoc = loc;
+      _animToLoc = loc;
+    }
   }
 
   @override
@@ -69,6 +88,39 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
     if (widget.tileProvider != oldWidget.tileProvider) {
       _currentTileProvider = widget.tileProvider;
     }
+    if (widget.transit.hasValidGps) {
+      final oldLoc = _currentAnimatedBusLoc() ?? _getBusLocation();
+      final newLoc = _getBusLocation();
+      final moved = (oldLoc.latitude - newLoc.latitude).abs() > 0.00001 ||
+          (oldLoc.longitude - newLoc.longitude).abs() > 0.00001 ||
+          (!oldWidget.transit.hasValidGps && widget.transit.hasValidGps);
+      if (moved) {
+        if (approxDegreeDistance(oldLoc, newLoc) > 0.000015) {
+          _bearingDegrees = computeBearingDegrees(oldLoc, newLoc);
+        }
+        _animFromLoc = oldLoc;
+        _animToLoc = newLoc;
+        _moveController.forward(from: 0);
+        if (widget.autoFollow) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              try {
+                _mapController.move(newLoc, _mapController.camera.zoom);
+              } catch (_) {}
+            }
+          });
+        }
+      }
+    }
+  }
+
+  LatLng? _currentAnimatedBusLoc() {
+    if (_animFromLoc == null || _animToLoc == null) return null;
+    final t = Curves.easeOutCubic.transform(_moveController.value);
+    return LatLng(
+      _animFromLoc!.latitude + (_animToLoc!.latitude - _animFromLoc!.latitude) * t,
+      _animFromLoc!.longitude + (_animToLoc!.longitude - _animFromLoc!.longitude) * t,
+    );
   }
 
   @override
@@ -76,13 +128,9 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
     if (widget.mapController == null) {
       _internalMapController.dispose();
     }
+    _moveController.dispose();
     _pulseController.dispose();
     super.dispose();
-  }
-
-  List<LatLng> _getRouteCoordinates() {
-    final waypoints = widget.transit.routePoints;
-    return waypoints.map((p) => LatLng(p[0], p[1])).toList();
   }
 
   LatLng _getBusLocation() {
@@ -143,137 +191,112 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    if (!widget.transit.hasValidGps) {
+      return Container(
+        color: isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.gps_not_fixed_rounded,
+                  size: 36, color: Color(0xFF2DD4BF)),
+              const SizedBox(height: 8),
+              Text(
+                'Waiting for live bus GPS signal...',
+                style: GoogleFonts.inter(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: isDark ? Colors.white70 : const Color(0xFF334155),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
     final busLoc = _getBusLocation();
-    final routePoints = _getRouteCoordinates();
-    final startLoc = routePoints.isNotEmpty ? routePoints.first : busLoc;
-    final destLoc = routePoints.isNotEmpty ? routePoints.last : busLoc;
+    final LatLng? startLoc = resolvePickupSpot(widget.transit);
 
     return ClipRRect(
       clipBehavior: Clip.antiAlias,
       child: Stack(
         children: [
           // 1. The Interactive Flutter Map Layer (Google Maps Tiles)
-          FlutterMap(
-          mapController: _mapController,
-          options: MapOptions(
-            initialCenter: busLoc,
-            initialZoom: widget.initialZoom,
-            minZoom: 4.0,
-            maxZoom: 19.0,
-            interactionOptions: InteractionOptions(
-              flags: widget.isInteractive
-                  ? InteractiveFlag.all
-                  : InteractiveFlag.none,
-            ),
-          ),
-          children: [
-            // Dynamic Tile Layer (Google Roadmap / Satellite / OSM)
-            TileLayer(
-              urlTemplate: _getTileUrl(),
-              userAgentPackageName: 'com.intelliattend.parent',
-              maxZoom: 19,
-              tileProvider: NetworkTileProvider(),
-            ),
-
-            // Route Polyline Layer
-            if (routePoints.length >= 2) ...[
-              // Outer glow line
-              PolylineLayer(
-                polylines: [
-                  Polyline(
-                    points: routePoints,
-                    color: const Color(0xFF2DD4BF).withValues(alpha: 0.35),
-                    strokeWidth: 8.0,
-                  ),
-                ],
-              ),
-              // Main crisp road line
-              PolylineLayer(
-                polylines: [
-                  Polyline(
-                    points: routePoints,
-                    color: const Color(0xFF2DD4BF),
-                    strokeWidth: 4.5,
-                  ),
-                ],
-              ),
-            ],
-
-            // Real-Time Markers
-            MarkerLayer(
-              markers: [
-                // LIVE Bus Marker with animated radar ripples
-                Marker(
-                  point: busLoc,
-                  width: 58,
-                  height: 58,
-                  child: AnimatedBuilder(
-                    animation: _pulseAnimation,
-                    builder: (context, _) {
-                      return Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          // Concentric radar ripple
-                          Container(
-                            width: 38 + (_pulseAnimation.value * 18),
-                            height: 38 + (_pulseAnimation.value * 18),
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: const Color(0xFF10B981)
-                                  .withValues(alpha: (1.0 - _pulseAnimation.value) * 0.45),
-                            ),
-                          ),
-                          // Main Bus Circle
-                          Container(
-                            width: 42,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              gradient: const LinearGradient(
-                                colors: [Color(0xFF14B8A6), Color(0xFF2DD4BF)],
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                              ),
-                              border: Border.all(color: Colors.white, width: 2.5),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: const Color(0xFF2DD4BF).withValues(alpha: 0.5),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 3),
-                                ),
-                              ],
-                            ),
-                            child: const Center(
-                              child: Icon(
-                                Icons.directions_bus_rounded,
-                                color: Colors.white,
-                                size: 23,
-                              ),
-                            ),
-                          ),
-                          // Little live status dot
-                          Positioned(
-                            top: 2,
-                            right: 2,
-                            child: Container(
-                              width: 10,
-                              height: 10,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: const Color(0xFF10B981),
-                                border: Border.all(color: Colors.white, width: 1.5),
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
+          AnimatedBuilder(
+            animation: Listenable.merge([_pulseAnimation, _moveController]),
+            builder: (context, _) {
+              final animatedBusLoc = _currentAnimatedBusLoc() ?? busLoc;
+              final roadPoints = startLoc != null
+                  ? RoadRouteService.instance.getRouteOrFallback(
+                      startLoc,
+                      animatedBusLoc,
+                      targetBus: busLoc,
+                      onUpdated: () {
+                        if (mounted) setState(() {});
+                      },
+                    )
+                  : const <LatLng>[];
+              return FlutterMap(
+                mapController: _mapController,
+                options: MapOptions(
+                  initialCenter: busLoc,
+                  initialZoom: widget.initialZoom,
+                  minZoom: 4.0,
+                  maxZoom: 19.0,
+                  onPositionChanged: (camera, hasGesture) {
+                    if (hasGesture) {
+                      widget.onUserPan?.call();
+                    }
+                  },
+                  interactionOptions: InteractionOptions(
+                    flags: widget.isInteractive
+                        ? InteractiveFlag.all
+                        : InteractiveFlag.none,
                   ),
                 ),
-              ],
-            ),
-          ],
-        ),
+                children: [
+                  // Dynamic Tile Layer (Google Roadmap / Satellite / OSM)
+                  TileLayer(
+                    urlTemplate: _getTileUrl(),
+                    userAgentPackageName: 'com.intelliattend.parent',
+                    maxZoom: 19,
+                    tileProvider: NetworkTileProvider(),
+                  ),
+
+                  // Clean road-following Google Maps blue polyline when moving >= 15m
+                  if (roadPoints.length >= 2)
+                    PolylineLayer(
+                      polylines: buildGoogleRoadPolylines(roadPoints),
+                    ),
+
+                  // Two clean Google Maps-style spots only (Origin Pickup + Live Moving Bus)
+                  MarkerLayer(
+                    markers: [
+                      if (startLoc != null)
+                        Marker(
+                          point: startLoc,
+                          width: 24,
+                          height: 24,
+                          child: const GooglePickupSpotMarker(size: 24),
+                        ),
+                      Marker(
+                        point: animatedBusLoc,
+                        width: 68,
+                        height: 68,
+                        child: GoogleLiveBusPuck(
+                          pulseValue: _pulseAnimation.value,
+                          bearingDegrees: _bearingDegrees,
+                          isMoving: widget.transit.isVehicleMoving,
+                          puckSize: 38,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              );
+            },
+          ),
 
         // 2. Map Provider Badge (Only shown if controls are enabled)
         if (widget.showControls)

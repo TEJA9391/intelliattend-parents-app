@@ -503,7 +503,10 @@ class _StudentAcademicCardState extends State<StudentAcademicCard> {
                           ? Icons.directions_bus_rounded
                           : Icons.phone_rounded,
                       size: 16,
-                      color: const Color(0xFF2DD4BF),
+                      color: label.contains('Bus') &&
+                              widget.transit?.isOnBus != true
+                          ? AppTheme.textSecondary(context)
+                          : const Color(0xFF2DD4BF),
                     ),
                   ),
                 ),
@@ -515,55 +518,68 @@ class _StudentAcademicCardState extends State<StudentAcademicCard> {
   }
 
   /// Live GPS badge: Active & pulsing ONLY when student has boarded bus via RFID
-  /// Otherwise muted gray & non-clickable
+  /// Otherwise muted gray Offline pill showing server status on tap
   Widget _buildLiveLocationBadge(BuildContext context, bool isDark) {
     final bool isLive = widget.transit?.isOnBus == true;
 
     if (!isLive) {
-      // Gray color, non-clickable
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
-        decoration: BoxDecoration(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.05)
-              : const Color(0xFFF1F5F9),
+      return Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: () {
+            HapticFeedback.lightImpact();
+            widget.onRfidBusTap?.call();
+          },
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: isDark
-                ? Colors.white.withValues(alpha: 0.08)
-                : const Color(0xFFE2E8F0),
-            width: 0.8,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+            decoration: BoxDecoration(
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.05)
+                  : const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: isDark
+                    ? Colors.white.withValues(alpha: 0.08)
+                    : const Color(0xFFE2E8F0),
+                width: 0.8,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.directions_bus_outlined,
+                  size: 13,
+                  color: isDark
+                      ? const Color(0xFF64748B)
+                      : const Color(0xFF94A3B8),
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'Offline',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: isDark
+                        ? const Color(0xFF64748B)
+                        : const Color(0xFF94A3B8),
+                  ),
+                ),
+                const SizedBox(width: 5),
+                Container(
+                  width: 6,
+                  height: 6,
+                  decoration: BoxDecoration(
+                    color: isDark
+                        ? const Color(0xFF64748B)
+                        : const Color(0xFF94A3B8),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              ],
+            ),
           ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              Icons.near_me_outlined,
-              size: 13,
-              color: isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
-            ),
-            const SizedBox(width: 4),
-            Text(
-              'Live',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color:
-                    isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
-              ),
-            ),
-            const SizedBox(width: 5),
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                color:
-                    isDark ? const Color(0xFF64748B) : const Color(0xFF94A3B8),
-                shape: BoxShape.circle,
-              ),
-            ),
-          ],
         ),
       );
     }

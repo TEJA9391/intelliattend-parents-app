@@ -60,26 +60,42 @@ class AuthSession {
   bool get isActive => sessionStatus == 'active';
   bool get isExpired => sessionStatus == 'expired';
 
+  static bool _parseBool(dynamic val) {
+    if (val is bool) return val;
+    if (val is num) return val != 0;
+    if (val is String) {
+      final lower = val.trim().toLowerCase();
+      return lower == 'true' || lower == '1' || lower == 'yes';
+    }
+    return false;
+  }
+
+  static DateTime? _parseDate(dynamic val) {
+    if (val == null) return null;
+    return DateTime.tryParse(val.toString());
+  }
+
   factory AuthSession.fromJson(Map<String, dynamic> json) {
+    final isCurrentRaw = json.containsKey('is_current')
+        ? json['is_current']
+        : json['is_current_device'];
+
     return AuthSession(
-      sessionId: json['session_id'] ?? json['jti'] ?? '',
-      deviceModel: json['device_model'] ?? json['model'] ?? 'Unknown',
-      osVersion: json['os_version'] ?? json['os_version_name'] ?? '',
-      deviceType: json['device_type'] ?? 'unknown',
-      lastActive: json['last_active_at'] != null
-          ? DateTime.tryParse(json['last_active_at'].toString()) ?? DateTime.now()
-          : DateTime.now(),
-      isCurrentDevice: json['is_current_device'] ?? json['is_current'] ?? false,
-      ipAddress: json['ip_address'] ?? '',
-      manufacturer: json['manufacturer'] ?? '',
-      deviceName: json['device_name'] ?? '',
-      location: json['location'] ?? json['city'] ?? '',
-      loginTime: json['login_time'] != null
-          ? DateTime.tryParse(json['login_time'].toString())
-          : null,
-      sessionStatus: json['session_status'] ?? json['status'] ?? 'active',
-      browserName: json['browser_name'] ?? '',
-      browserVersion: json['browser_version'] ?? '',
+      sessionId: (json['session_id'] ?? json['id'] ?? json['jti'] ?? '').toString(),
+      deviceModel: (json['device_model'] ?? json['model'] ?? 'Unknown').toString(),
+      osVersion: (json['os_version'] ?? json['os_version_name'] ?? '').toString(),
+      deviceType: (json['device_type'] ?? json['platform'] ?? 'unknown').toString().toLowerCase(),
+      lastActive: _parseDate(json['last_active_at'] ?? json['last_active'] ?? json['updated_at']) ??
+          DateTime.now(),
+      isCurrentDevice: _parseBool(isCurrentRaw),
+      ipAddress: (json['ip_address'] ?? '').toString(),
+      manufacturer: (json['manufacturer'] ?? '').toString(),
+      deviceName: (json['device_name'] ?? '').toString(),
+      location: (json['location'] ?? json['city'] ?? '').toString(),
+      loginTime: _parseDate(json['login_time'] ?? json['created_at']),
+      sessionStatus: (json['session_status'] ?? json['status'] ?? 'active').toString(),
+      browserName: (json['browser_name'] ?? '').toString(),
+      browserVersion: (json['browser_version'] ?? '').toString(),
     );
   }
 
@@ -89,6 +105,7 @@ class AuthSession {
     'os_version': osVersion,
     'device_type': deviceType,
     'last_active': lastActive.toIso8601String(),
+    'is_current': isCurrentDevice,
     'is_current_device': isCurrentDevice,
     'ip_address': ipAddress,
     'manufacturer': manufacturer,

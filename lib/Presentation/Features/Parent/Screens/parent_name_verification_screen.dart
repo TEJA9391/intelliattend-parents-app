@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -55,6 +54,9 @@ class _ParentNameVerificationScreenState
   int? _resendToken;
   int _resendCooldown = 0;
   Timer? _resendTimer;
+  String? _verifiedSessionId;
+  String? _pendingSessionToken;
+  DateTime? _pendingSessionExpiresAt;
   Map<String, dynamic>? _matchedGuardian;
   List<ChildProfile> _matchedChildren = [];
 
@@ -383,6 +385,9 @@ class _ParentNameVerificationScreenState
     });
 
     if (_usedOfflineFallback && AppConfig.allowOfflineDemoAuth) {
+      if (await _tryDevServerLogin(_enteredParentName, _enteredPhone)) {
+        return;
+      }
       final words = _enteredParentName
           .split(RegExp(r'\s+'))
           .where((w) => w.isNotEmpty)
@@ -425,11 +430,107 @@ class _ParentNameVerificationScreenState
     await _verifySessionWithServer(_enteredParentName, _enteredPhone);
   }
 
+  Future<Map<String, dynamic>> _buildDevicePayload() async {
+    final device = await HardwareService.getDeviceSnapshot(forceRefresh: true);
+    final platformName = Platform.isIOS ? 'ios' : 'android';
+    final modelLabel = '${device.manufacturer} ${device.model}'.trim();
+    return {
+      'device_id': device.deviceId,
+      'device_fingerprint': device.fingerprint,
+      'device_model': modelLabel.isNotEmpty ? modelLabel : device.model,
+      'platform': platformName,
+      'app_version': device.appVersion,
+      'device_info': {
+        'device_id': device.deviceId,
+        'device_fingerprint': device.fingerprint,
+        'brand': device.brand,
+        'manufacturer': device.manufacturer,
+        'model': device.model,
+        'platform': platformName,
+        'os_version': device.osVersion,
+        'biometrics_enabled': device.hasScreenLock,
+        'is_rooted': device.isRooted,
+        'app_version': device.appVersion,
+      },
+    };
+  }
+
+  Future<bool> _tryDevServerLogin(String rawName, String rawPhone) async {
+    if (!AppConfig.allowOfflineDemoAuth) return false;
+    try {
+      final payload = await _buildDevicePayload();
+      payload['name'] = rawName;
+      payload['phone'] = rawPhone;
+      final response = await ApiClient().dio.post(
+        '/api/v1/parent/auth/dev-login',
+        data: payload,
+      );
+      final body = response.data is Map
+          ? Map<String, dynamic>.from(response.data as Map)
+          : const <String, dynamic>{};
+      final data = body['data'] is Map
+          ? Map<String, dynamic>.from(body['data'] as Map)
+          : body;
+      final sessionToken =
+          (data['session_token'] ?? body['session_token'])?.toString().trim();
+      final sessionId =
+          (data['session_id'] ?? body['session_id'])?.toString().trim();
+      final expiresInRaw = data['expires_in'] ?? body['expires_in'];
+      final expiresInSec = expiresInRaw is num ? expiresInRaw.toInt() : 7200;
+      final userMap = data['user'] is Map
+          ? Map<String, dynamic>.from(data['user'] as Map)
+          : null;
+      final guardian = data['guardian'] is Map
+          ? Map<String, dynamic>.from(data['guardian'] as Map)
+          : userMap;
+      final rawStudents = data['students'] is List
+          ? data['students'] as List
+          : (data['children'] is List
+              ? data['children'] as List
+              : const []);
+      final children = rawStudents
+          .whereType<Map>()
+          .map((e) => ChildProfile.fromJson(Map<String, dynamic>.from(e)))
+          .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+          .toList();
+      if (sessionToken == null ||
+          sessionToken.isEmpty ||
+          guardian == null ||
+          children.isEmpty) {
+        return false;
+      }
+      final recordedName =
+          (guardian['name'] ?? userMap?['name'] ?? '').toString().trim();
+      final recordedPhone =
+          (guardian['phone'] ?? userMap?['phone'] ?? '').toString().trim();
+      if (!mounted) return false;
+      setState(() {
+        _isLoading = false;
+        _usedOfflineFallback = false;
+        _verifiedSessionId =
+            (sessionId != null && sessionId.isNotEmpty) ? sessionId : null;
+        _pendingSessionToken = sessionToken;
+        _pendingSessionExpiresAt =
+            DateTime.now().toUtc().add(Duration(seconds: expiresInSec));
+        _enteredParentName = recordedName.isNotEmpty ? recordedName : rawName;
+        _enteredPhone = recordedPhone.isNotEmpty ? recordedPhone : rawPhone;
+        _matchedGuardian = guardian;
+        _matchedChildren = children;
+        _step = _VerificationStep.confirmChildren;
+      });
+      return true;
+    } catch (e) {
+      debugPrint('[ParentAuth] dev-login unavailable: $e');
+      return false;
+    }
+  }
+
   Future<void> _verifySessionWithServer(String rawName, String rawPhone) async {
     final words =
         rawName.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).toList();
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
+      if (await _tryDevServerLogin(rawName, rawPhone)) return;
       _showError('Your sign-in session has expired. Please try again.');
       return;
     }
@@ -441,33 +542,11 @@ class _ParentNameVerificationScreenState
         return;
       }
 
-      final device = await HardwareService.getDeviceSnapshot(
-        forceRefresh: true,
-      );
-      final platformName = Platform.isIOS ? 'ios' : 'android';
-      final modelLabel = '${device.manufacturer} ${device.model}'.trim();
+      final payload = await _buildDevicePayload();
+      payload['token'] = idToken;
       final response = await ApiClient().dio.post(
         '/api/v1/parent/auth/verify-session',
-        data: {
-          'token': idToken,
-          'device_id': device.deviceId,
-          'device_fingerprint': device.fingerprint,
-          'device_model': modelLabel.isNotEmpty ? modelLabel : device.model,
-          'platform': platformName,
-          'app_version': device.appVersion,
-          'device_info': {
-            'device_id': device.deviceId,
-            'device_fingerprint': device.fingerprint,
-            'brand': device.brand,
-            'manufacturer': device.manufacturer,
-            'model': device.model,
-            'platform': platformName,
-            'os_version': device.osVersion,
-            'biometrics_enabled': device.hasScreenLock,
-            'is_rooted': device.isRooted,
-            'app_version': device.appVersion,
-          },
-        },
+        data: payload,
       );
 
       final body = response.data is Map
@@ -496,10 +575,18 @@ class _ParentNameVerificationScreenState
       final guardian = data['guardian'] is Map
           ? Map<String, dynamic>.from(data['guardian'] as Map)
           : userMap;
+      final rawSessionId =
+          (data['session_id'] ?? body['session_id'] ?? guardian?['session_id'])
+              ?.toString()
+              .trim();
+      final verifiedSessionId =
+          (rawSessionId != null && rawSessionId.isNotEmpty)
+              ? rawSessionId
+              : null;
       if (guardian != null &&
-          data['session_id'] != null &&
+          verifiedSessionId != null &&
           guardian['session_id'] == null) {
-        guardian['session_id'] = data['session_id'];
+        guardian['session_id'] = verifiedSessionId;
       }
       final rawStudents = data['students'] is List
           ? data['students'] as List
@@ -540,6 +627,7 @@ class _ParentNameVerificationScreenState
       setState(() {
         _isLoading = false;
         _usedOfflineFallback = false;
+        _verifiedSessionId = verifiedSessionId;
         _enteredParentName = recordedName.isNotEmpty ? recordedName : rawName;
         _enteredPhone = recordedPhone.isNotEmpty ? recordedPhone : rawPhone;
         _matchedGuardian = guardian;
@@ -600,11 +688,18 @@ class _ParentNameVerificationScreenState
       return;
     }
 
+    if (await _tryDevServerLogin(rawName, rawPhone)) {
+      return;
+    }
+
     final surname = words.isNotEmpty ? words.last : 'Parent';
     if (!mounted) return;
     setState(() {
       _isLoading = false;
       _usedOfflineFallback = true;
+      _verifiedSessionId = null;
+      _pendingSessionToken = null;
+      _pendingSessionExpiresAt = null;
       _enteredParentName = rawName;
       _enteredPhone = rawPhone;
       _matchedGuardian = null;
@@ -618,7 +713,11 @@ class _ParentNameVerificationScreenState
     setState(() => _isLoading = true);
 
     final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (!_usedOfflineFallback && (uid == null || uid.isEmpty)) {
+    final hasServerToken =
+        _pendingSessionToken != null && _pendingSessionToken!.isNotEmpty;
+    if (!_usedOfflineFallback &&
+        !hasServerToken &&
+        (uid == null || uid.isEmpty)) {
       setState(() {
         _isLoading = false;
         _errorMessage =
@@ -657,6 +756,20 @@ class _ParentNameVerificationScreenState
         await prefs.remove(key);
       }
 
+      if (!_usedOfflineFallback &&
+          _verifiedSessionId != null &&
+          _verifiedSessionId!.isNotEmpty) {
+        await ParentSecureStorage.setAuthSessionId(_verifiedSessionId);
+      }
+      if (!_usedOfflineFallback &&
+          _pendingSessionToken != null &&
+          _pendingSessionToken!.isNotEmpty) {
+        await ParentSecureStorage.setSessionToken(
+          _pendingSessionToken!,
+          expiresAt: _pendingSessionExpiresAt,
+        );
+      }
+
       if (uid != null && uid.isNotEmpty) {
         await ParentSecureStorage.setVerifiedAccountUid(uid);
       }
@@ -681,6 +794,7 @@ class _ParentNameVerificationScreenState
 
   void _handleRejectChildren() {
     setState(() {
+      _verifiedSessionId = null;
       _step = _VerificationStep.details;
       _errorMessage =
           'Please check your name and registered phone number against school records.';

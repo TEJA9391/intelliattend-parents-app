@@ -44,6 +44,7 @@ enum WsEventType {
   attendanceAlert,
   leaveStatusUpdated,
   parentNotification,
+  sessionRevoked,
   // ── ─────────────────────────────────────────────────────────
   heartbeat,
   unknown,
@@ -164,6 +165,9 @@ class WebSocketEvent {
       case 'parent_connected':
         return WsEventType.parentConnected;
       case 'bus_transit_update':
+      case 'bus_location_update':
+      case 'bus_position_update':
+      case 'bus_gps_update':
         return WsEventType.busTransitUpdate;
       case 'gate_scan_alert':
         return WsEventType.gateScanAlert;
@@ -175,6 +179,9 @@ class WebSocketEvent {
       case 'broadcast':
       case 'parent_notification':
         return WsEventType.parentNotification;
+      case 'session_revoked':
+      case 'SESSION_REVOKED':
+        return WsEventType.sessionRevoked;
       // ── ──────────────────────────────────────────────────────
       case 'heartbeat':
       case 'pong':

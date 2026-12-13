@@ -105,6 +105,17 @@ class CertificatePinning {
     return client;
   }
 
+  static bool _isDebugCleartextAllowed(Uri uri) {
+    if (!kDebugMode) return false;
+    final h = uri.host.toLowerCase();
+    if (h == 'localhost' || h == '127.0.0.1' || h == '10.0.2.2') {
+      return true;
+    }
+    return RegExp(
+      r'^(192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)$',
+    ).hasMatch(h);
+  }
+
   /// Parses a server-supplied WebSocket path and refuses cross-origin
   /// redirects. A ticket is a bearer credential and must never be sent to a
   /// different host than the pinned API host.
@@ -135,9 +146,8 @@ class CertificatePinning {
         throw StateError('WebSocket host is not allowed');
       }
       // Cleartext WebSockets are tolerated only for local development.
-      final isLocalDebugWs = kDebugMode &&
-          parsed.scheme == 'ws' &&
-          (parsed.host == 'localhost' || parsed.host == '127.0.0.1');
+      final isLocalDebugWs =
+          parsed.scheme == 'ws' && _isDebugCleartextAllowed(parsed);
       if (parsed.scheme != 'wss' && !isLocalDebugWs) {
         throw StateError('Insecure WebSocket scheme refused');
       }
@@ -147,9 +157,13 @@ class CertificatePinning {
     final path = parsed.path.isEmpty
         ? '/ws'
         : (parsed.path.startsWith('/') ? parsed.path : '/${parsed.path}');
+    final targetScheme =
+        (base.scheme == 'http' && _isDebugCleartextAllowed(base))
+            ? 'ws'
+            : 'wss';
     return base
         .replace(
-          scheme: 'wss',
+          scheme: targetScheme,
           path: path,
           queryParameters: queryParameters,
           fragment: null,
@@ -168,9 +182,7 @@ class CertificatePinning {
   }) async {
     final uri = Uri.parse(wsUrl);
     if (uri.scheme == 'ws') {
-      final isLocalDebugWs = kDebugMode &&
-          (uri.host == 'localhost' || uri.host == '127.0.0.1');
-      if (!isLocalDebugWs) {
+      if (!_isDebugCleartextAllowed(uri)) {
         throw StateError('Insecure WebSocket scheme refused');
       }
       return WebSocket.connect(wsUrl, headers: headers);

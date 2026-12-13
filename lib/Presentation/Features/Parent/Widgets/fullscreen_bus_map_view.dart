@@ -5,9 +5,9 @@ import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../Theme/app_theme.dart';
-import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
+import 'google_bus_map_markers.dart';
 import 'google_bus_map_widget.dart';
 
 /// Fullscreen Only Map View: When the parent clicks fullscreen,
@@ -37,6 +37,7 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
   AnimationController? _flyAnimationController;
 
   MapTileProvider _tileProvider = MapTileProvider.googleRoadmap;
+  bool _followBus = true;
 
   @override
   void initState() {
@@ -65,6 +66,10 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
   /// Smooth Google Maps-style camera flight and zoom in to the live bus location.
   void _flyToBusLocation(StudentBusTransit transit) {
     HapticFeedback.mediumImpact();
+    if (!_followBus && mounted) {
+      setState(() => _followBus = true);
+    }
+    if (!transit.hasValidGps) return;
 
     final pos = transit.liveBusPosition;
     final target = LatLng(pos.$1, pos.$2);
@@ -151,6 +156,12 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
               initialZoom: 15.0,
               mapController: _mapController,
               tileProvider: _tileProvider,
+              autoFollow: _followBus,
+              onUserPan: () {
+                if (_followBus && mounted) {
+                  setState(() => _followBus = false);
+                }
+              },
             ),
           ),
 
@@ -239,7 +250,7 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
                                     ? (transit.destinationType == TransitDestinationType.school
                                         ? 'REACHED SCHOOL'
                                         : 'REACHED HOME')
-                                    : 'LIVE • ${transit.busNumber}',
+                                    : 'LIVE • ${transit.busNumber}${transit.isServerStream ? ' • ${transit.isVehicleMoving ? 'Moving' : 'Halted'} ${transit.currentSpeed.toStringAsFixed(0)} km/h' : ''}',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w800,
@@ -292,6 +303,18 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
+              ),
+            ),
+
+          // 3b. GOOGLE MAPS-STYLE LIVE VELOCITY / SPEEDOMETER BADGE
+          if (transit.isServerStream && transit.hasValidGps)
+            Positioned(
+              left: 14,
+              bottom: 140,
+              child: GoogleSpeedometerBadge(
+                speedKph: transit.currentSpeed,
+                isMoving: transit.isVehicleMoving,
+                isDark: isDark,
               ),
             ),
 
@@ -356,18 +379,21 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
                   onTap: () => _flyToBusLocation(transit),
                   tooltip: 'Zoom into Live Bus Location',
                   isDark: isDark,
-                  iconColor: const Color(0xFF2DD4BF),
+                  iconColor: _followBus
+                      ? const Color(0xFF2DD4BF)
+                      : AppTheme.textSecondary(context),
                 ),
-                const SizedBox(height: 8),
-
-                // Call Driver button
-                _buildFloatingButton(
-                  icon: Icons.phone_rounded,
-                  onTap: () => _callDriver(transit.driverPhone),
-                  tooltip: 'Call Driver',
-                  backgroundColor: const Color(0xFF10B981),
-                  iconColor: Colors.white,
-                ),
+                if (transit.driverPhone.trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  // Call Driver button
+                  _buildFloatingButton(
+                    icon: Icons.phone_rounded,
+                    onTap: () => _callDriver(transit.driverPhone),
+                    tooltip: 'Call Driver',
+                    backgroundColor: const Color(0xFF10B981),
+                    iconColor: Colors.white,
+                  ),
+                ],
               ],
             ),
           ),
@@ -418,7 +444,12 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
                               Text(
                                 transit.isReached
                                     ? 'Bus arrived at ${transit.destinationTitle}'
-                                    : 'ETA ~${transit.estimatedMinutes} mins • ${transit.remainingKm} km away • ${transit.routeName}',
+                                    : (!transit.hasValidGps && transit.isServerStream)
+                                        ? 'Waiting for live GPS signal${transit.routeName.isNotEmpty ? ' • ${transit.routeName}' : ''}'
+                                        : (transit.estimatedMinutes <= 0 &&
+                                                transit.isServerStream)
+                                            ? 'Live GPS Tracking${transit.currentSpeed > 0 ? ' • ${transit.currentSpeed.toStringAsFixed(0)} km/h' : ''}${transit.routeName.isNotEmpty ? ' • ${transit.routeName}' : ''}'
+                                            : 'ETA ~${transit.estimatedMinutes} mins • ${transit.remainingKm} km away • ${transit.routeName}',
                                 style: TextStyle(
                                   fontSize: 11,
                                   color: AppTheme.textSecondary(context),

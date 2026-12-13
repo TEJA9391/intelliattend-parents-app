@@ -272,8 +272,18 @@ class ParentController extends ChangeNotifier {
       try {
         final meRes = await dio.get('/api/v1/parent/auth/me');
         if (meRes.statusCode == 200 && meRes.data is Map) {
-          final raw = meRes.data['data'] is Map ? meRes.data['data'] : meRes.data;
+          final bodyMap = Map<String, dynamic>.from(meRes.data as Map);
+          final raw = bodyMap['data'] is Map ? bodyMap['data'] : bodyMap;
           final data = Map<String, dynamic>.from(raw as Map);
+          final rawSessionId =
+              (data['session_id'] ?? bodyMap['session_id'])?.toString().trim();
+          if (rawSessionId != null && rawSessionId.isNotEmpty) {
+            final currentSessionId =
+                await ParentSecureStorage.getAuthSessionId();
+            if (currentSessionId == null || currentSessionId.isEmpty) {
+              await ParentSecureStorage.setAuthSessionId(rawSessionId);
+            }
+          }
           final userMap = data['user'] is Map
               ? Map<String, dynamic>.from(data['user'] as Map)
               : null;
@@ -391,14 +401,18 @@ class ParentController extends ChangeNotifier {
               await dio.get('/api/v1/parent/students/${child.id}/transit');
           if (res.statusCode == 200 && res.data is Map) {
             final raw = res.data['data'] is Map ? res.data['data'] : res.data;
-            final transit = StudentBusTransit.fromJson(
+            final rawMap = Map<String, dynamic>.from(raw as Map);
+            final transit = StudentBusTransit.fromJson(child.id, rawMap);
+            final isRecentBoarding = transit.isOnBus &&
+                DateTime.now().difference(transit.boardedAt).inMinutes <= 2;
+            _applyLiveTransitUpdate(
               child.id,
-              Map<String, dynamic>.from(raw as Map),
+              transit,
+              emitLocalPush: isRecentBoarding,
+              addInboxEntry: isRecentBoarding,
+              rawPayload: rawMap,
+              shouldNotifyListeners: false,
             );
-            _childTransits[child.id] = transit;
-            if (transit.isOnBus) {
-              _transitSimulationTimer?.cancel();
-            }
           }
         } catch (_) {}
 
@@ -1158,12 +1172,202 @@ class ParentController extends ChangeNotifier {
   // Real-time Bus Transit Tracking
   final Map<String, StudentBusTransit> _childTransits = {};
   Timer? _transitSimulationTimer;
+  Timer? _liveTransitPollTimer;
+  bool _disposed = false;
+  final Set<String> _notifiedTransitStages = {};
 
   StudentBusTransit? get activeChildTransit => _childTransits[_activeChildId];
   StudentBusTransit? childTransit(String childId) => _childTransits[childId];
   bool get isChildOnBus => _childTransits[_activeChildId]?.isOnBus ?? false;
   bool isChildIdOnBus(String childId) =>
       _childTransits[childId]?.isOnBus ?? false;
+
+  @visibleForTesting
+  void handleWsEventForTest(WebSocketEvent event) => _handleWsEvent(event);
+
+  @visibleForTesting
+  void handleFcmEventForTest(Map<String, dynamic> data) => _handleFcmEvent(data);
+
+  Future<void> fetchChildTransit(
+    String childId, {
+    bool notifyAlert = true,
+  }) async {
+    if (_disposed || childId.trim().isEmpty) return;
+    try {
+      final dio = ApiClient().dio;
+      final res = await dio.get('/api/v1/parent/students/$childId/transit');
+      if (res.statusCode == 200 && res.data is Map) {
+        final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+        final rawMap = Map<String, dynamic>.from(raw as Map);
+        final transit = StudentBusTransit.fromJson(childId, rawMap);
+        _applyLiveTransitUpdate(
+          childId,
+          transit,
+          emitLocalPush: notifyAlert,
+          addInboxEntry: notifyAlert,
+          rawPayload: rawMap,
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> refreshActiveTransit() async {
+    if (_disposed) return;
+    final liveIds = _childTransits.entries
+        .where((e) => e.value.isOnBus && e.value.isServerStream)
+        .map((e) => e.key)
+        .toSet();
+    if (_hasServerChildren && _activeChildId.isNotEmpty) {
+      liveIds.add(_activeChildId);
+    }
+    for (final childId in liveIds) {
+      if (_disposed) return;
+      await fetchChildTransit(childId, notifyAlert: true);
+    }
+  }
+
+  void _syncLiveTransitPolling() {
+    if (_disposed) return;
+    final hasLiveBus =
+        _childTransits.values.any((t) => t.isOnBus && t.isServerStream);
+    if (hasLiveBus) {
+      if (_liveTransitPollTimer == null || !_liveTransitPollTimer!.isActive) {
+        _liveTransitPollTimer = Timer.periodic(
+          const Duration(seconds: 12),
+          (_) {
+            if (_disposed) return;
+            unawaited(refreshActiveTransit());
+          },
+        );
+      }
+    } else {
+      _liveTransitPollTimer?.cancel();
+      _liveTransitPollTimer = null;
+    }
+  }
+
+  void _applyLiveTransitUpdate(
+    String childId,
+    StudentBusTransit incoming, {
+    required bool emitLocalPush,
+    required bool addInboxEntry,
+    Map<String, dynamic>? rawPayload,
+    bool shouldNotifyListeners = true,
+  }) {
+    if (_disposed) return;
+    _transitSimulationTimer?.cancel();
+    _transitSimulationTimer = null;
+
+    final previous = _childTransits[childId];
+    final transit = (previous != null && previous.isServerStream)
+        ? incoming.mergeWithPrevious(previous)
+        : incoming;
+    _childTransits[childId] = transit;
+    _syncLiveTransitPolling();
+
+    final isBoardingTransition = transit.isOnBus &&
+        (previous == null || !previous.isOnBus || !previous.isServerStream);
+    final isStageTransition = previous != null &&
+        previous.isServerStream &&
+        previous.stage != transit.stage &&
+        (transit.stage == TransitStage.approachingCampus ||
+            transit.stage == TransitStage.droppedAtCampus ||
+            transit.stage == TransitStage.reachedSchool ||
+            transit.stage == TransitStage.reachedHome);
+    final isInitialReached = previous == null &&
+        (transit.stage == TransitStage.droppedAtCampus ||
+            transit.stage == TransitStage.reachedSchool ||
+            transit.stage == TransitStage.reachedHome);
+
+    if (isBoardingTransition || isStageTransition || isInitialReached) {
+      final stageKey = isBoardingTransition ? 'boarded' : transit.stage.name;
+      final tripKey = (transit.tripId?.isNotEmpty == true)
+          ? transit.tripId!
+          : '${transit.boardedAt.millisecondsSinceEpoch ~/ 60000}';
+      final dedupKey = '$childId:$tripKey:$stageKey';
+
+      if (!_notifiedTransitStages.contains(dedupKey)) {
+        _notifiedTransitStages.add(dedupKey);
+        final child = _children.firstWhere(
+          (c) => c.id == childId,
+          orElse: () => _children.first,
+        );
+        final pickup = transit.pickupLocation.trim().isNotEmpty
+            ? transit.pickupLocation.trim()
+            : (transit.routeName.trim().isNotEmpty
+                ? transit.routeName.trim()
+                : 'Pick Up Point');
+        final busLabel = transit.busNumber.trim().isNotEmpty
+            ? transit.busNumber.trim()
+            : 'school bus';
+        final destLabel = transit.destinationCampus.trim().isNotEmpty
+            ? transit.destinationCampus.trim()
+            : transit.destinationTitle;
+
+        final String alertTitle;
+        final String alertBody;
+        if (transit.isReached) {
+          alertTitle = transit.reachedCelebrationTitle;
+          alertBody =
+              '${child.name} safely alighted from $busLabel at $destLabel.';
+        } else if (transit.stage == TransitStage.approachingCampus) {
+          alertTitle = 'Bus Approaching ${transit.destinationTitle}';
+          alertBody =
+              '${child.name}\'s bus ($busLabel) is nearing $destLabel.';
+        } else {
+          alertTitle = 'Bus Started from $pickup';
+          alertBody =
+              '${child.name} tapped RFID and boarded $busLabel. Live GPS tracking is active.';
+        }
+
+        if (addInboxEntry) {
+          final inboxId = 'transit_${dedupKey.hashCode}';
+          if (!_notifications.any((n) => n.id == inboxId)) {
+            _notifications.insert(
+              0,
+              ParentNotificationMessage(
+                id: inboxId,
+                title: alertTitle,
+                message: alertBody,
+                senderName: 'Campus Transport Authority',
+                senderRole: 'RFID Bus Telemetry',
+                senderDepartment: 'Security & Fleet Operations',
+                senderType: NotificationSenderType.authority,
+                childId: childId,
+                childName: child.name,
+                timestamp: DateTime.now(),
+                priority: NotificationPriority.info,
+                actionLabel: 'View Live Map',
+                actionRoute: 'bus_transit:$childId',
+                isRead: false,
+              ),
+            );
+          }
+        }
+
+        if (emitLocalPush &&
+            SyncFcmHandler.claimTransitNotification(childId, stageKey)) {
+          final pushPrefix = transit.isReached ? '✅ ' : '🚌 ';
+          try {
+            unawaited(
+              NotificationService()
+                  .showNotification(
+                    id: (childId.hashCode ^ stageKey.hashCode) & 0x7FFFFFFF,
+                    title: '$pushPrefix$alertTitle',
+                    body: alertBody,
+                    payload: 'bus_transit_update:$childId',
+                  )
+                  .catchError((_) {}),
+            );
+          } catch (_) {}
+        }
+      }
+    }
+
+    if (shouldNotifyListeners && !_disposed) {
+      notifyListeners();
+    }
+  }
 
   void tapRfidBoardBus(String childId) {
     final existing = _childTransits[childId];
@@ -1212,11 +1416,15 @@ class ParentController extends ChangeNotifier {
     // Trigger instant system push alert to parent
     final child = _children.firstWhere((c) => c.id == childId,
         orElse: () => _children.first);
-    NotificationService().showNotification(
-      id: childId.hashCode,
-      title: '🚌 Bus Boarded Alert',
-      body:
-          '${child.name} has tapped their RFID card and boarded ${existing.busNumber}. Live tracking is active.',
+    unawaited(
+      NotificationService()
+          .showNotification(
+            id: childId.hashCode,
+            title: '🚌 Bus Boarded Alert',
+            body:
+                '${child.name} has tapped their RFID card and boarded ${existing.busNumber}. Live tracking is active.',
+          )
+          .catchError((_) {}),
     );
     addNotification(
       ParentNotificationMessage(
@@ -1269,11 +1477,15 @@ class ParentController extends ChangeNotifier {
     final placeName = existing.destinationType == TransitDestinationType.school
         ? 'Campus'
         : 'Home';
-    NotificationService().showNotification(
-      id: childId.hashCode + 1,
-      title: '🏡 Safely Arrived at $placeName',
-      body:
-          '${child.name} has safely reached $placeName (${existing.destinationCampus}). Live location tracking exited.',
+    unawaited(
+      NotificationService()
+          .showNotification(
+            id: childId.hashCode + 1,
+            title: '🏡 Safely Arrived at $placeName',
+            body:
+                '${child.name} has safely reached $placeName (${existing.destinationCampus}). Live location tracking exited.',
+          )
+          .catchError((_) {}),
     );
     addNotification(
       ParentNotificationMessage(
@@ -1576,10 +1788,25 @@ class ParentController extends ChangeNotifier {
         (data['student_id'] ?? data['child_id'] ?? _activeChildId).toString();
     switch (type) {
       case 'bus_transit_update':
-        _transitSimulationTimer?.cancel();
-        _transitSimulationTimer = null;
-        _childTransits[studentId] = StudentBusTransit.fromJson(studentId, data);
-        notifyListeners();
+      case 'bus_location_update':
+      case 'bus_position_update':
+      case 'bus_gps_update':
+      case 'rfid_tap':
+        final rawPayload = data['transit'] is Map
+            ? Map<String, dynamic>.from(data['transit'] as Map)
+            : (data['data'] is Map
+                ? Map<String, dynamic>.from(data['data'] as Map)
+                : Map<String, dynamic>.from(data));
+        final transit = StudentBusTransit.fromJson(studentId, rawPayload);
+        // Background/foreground FCM banner is handled by SyncFcmHandler;
+        // update live map immediately and record an in-app notification item.
+        _applyLiveTransitUpdate(
+          studentId,
+          transit,
+          emitLocalPush: false,
+          addInboxEntry: true,
+          rawPayload: rawPayload,
+        );
       case 'gate_scan_alert':
         unawaited(_refreshInboxAndNotices());
       case 'attendance_alert':
@@ -1602,16 +1829,20 @@ class ParentController extends ChangeNotifier {
                 ? Map<String, dynamic>.from(data['data'] as Map)
                 : Map<String, dynamic>.from(data));
         final targetChildId = (rawPayload['child_id'] ??
+                rawPayload['student_id'] ??
                 data['child_id'] ??
                 data['student_id'] ??
                 _activeChildId)
             .toString();
         if (targetChildId.isEmpty) return;
-        _transitSimulationTimer?.cancel();
-        _transitSimulationTimer = null;
-        _childTransits[targetChildId] =
-            StudentBusTransit.fromJson(targetChildId, rawPayload);
-        notifyListeners();
+        final transit = StudentBusTransit.fromJson(targetChildId, rawPayload);
+        _applyLiveTransitUpdate(
+          targetChildId,
+          transit,
+          emitLocalPush: true,
+          addInboxEntry: true,
+          rawPayload: rawPayload,
+        );
 
       case WsEventType.gateScanAlert:
         final rawPayload = data['data'] is Map
@@ -1720,16 +1951,23 @@ class ParentController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _wsSubscription?.cancel();
     _fcmSubscription?.cancel();
     _transitSimulationTimer?.cancel();
+    _liveTransitPollTimer?.cancel();
     super.dispose();
   }
 
   void switchChild(String childId) {
-    if (_activeChildId == childId) return;
+    final changed = _activeChildId != childId;
     _activeChildId = childId;
-    notifyListeners();
+    if (changed) {
+      notifyListeners();
+    }
+    if (_hasServerChildren || !childId.startsWith('child_')) {
+      unawaited(fetchChildTransit(childId, notifyAlert: false));
+    }
   }
 
   /// Explicit user-initiated logout only:
@@ -1770,6 +2008,8 @@ class ParentController extends ChangeNotifier {
       } catch (_) {}
     }
 
+    final authSessionId = await ParentSecureStorage.getAuthSessionId();
+
     try {
       await dio
           .post(
@@ -1777,6 +2017,8 @@ class ParentController extends ChangeNotifier {
             data: {
               'fcm_token': fcmToken,
               'device_id': deviceId,
+              if (authSessionId != null && authSessionId.isNotEmpty)
+                'session_id': authSessionId,
             },
             options: Options(extra: {'retry_count': 2}),
           )

@@ -20,6 +20,9 @@ class DarkBusMap extends StatefulWidget {
   /// When true the map accepts pan/zoom gestures and does not auto-follow.
   final bool interactive;
 
+  /// Google tile style: 0 roadmap, 1 satellite, 2 hybrid (ignored with Mapbox).
+  final int tileStyle;
+
   const DarkBusMap({
     super.key,
     required this.transit,
@@ -27,6 +30,7 @@ class DarkBusMap extends StatefulWidget {
     this.onFullscreenTap,
     this.mapController,
     this.interactive = false,
+    this.tileStyle = 0,
   });
 
   @override
@@ -52,7 +56,12 @@ class _DarkBusMapState extends State<DarkBusMap>
     if (_token.isNotEmpty) {
       return 'https://api.mapbox.com/styles/v1/mapbox/dark-v11/tiles/512/{z}/{x}/{y}@2x?access_token=$_token';
     }
-    return 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
+    final lyrs = switch (widget.tileStyle) {
+      1 => 's', // satellite
+      2 => 'y', // hybrid
+      _ => 'm', // roadmap
+    };
+    return 'https://mt1.google.com/vt/lyrs=$lyrs&x={x}&y={y}&z={z}';
   }
 
   bool get _useMapbox512 => _token.isNotEmpty;

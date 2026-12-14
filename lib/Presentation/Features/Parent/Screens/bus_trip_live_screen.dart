@@ -2,16 +2,13 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
-import '../Widgets/bus_trip_history_sheet.dart';
 import '../Widgets/dark_bus_map.dart';
+import '../Widgets/fullscreen_bus_map_view.dart';
 import '../Widgets/glass_card.dart';
 import '../Widgets/trip_details_card.dart';
 import '../Widgets/trip_splits_card.dart';
@@ -37,57 +34,44 @@ class BusTripLiveScreen extends StatefulWidget {
 
 class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
   late StudentBusTransit _transit;
-  late final MapController _mapController;
-  bool _mapExpanded = false;
+
+  /// 1.0 = 45% header shown, 0.0 = header shrunk away (scroll-linked).
+  final ValueNotifier<double> _headerScale = ValueNotifier<double>(1.0);
 
   @override
   void initState() {
     super.initState();
     _transit = widget.initialTransit;
-    _mapController = MapController();
   }
 
   @override
   void dispose() {
-    _mapController.dispose();
+    _headerScale.dispose();
     super.dispose();
   }
 
-  void _toggleMapExpanded() {
+  /// Pull down a little more (or tap expand) -> previous full-screen map
+  /// (FullscreenOnlyMapView, unchanged, with all its controls).
+  void _openLegacyFullscreen(StudentBusTransit transit) {
     HapticFeedback.selectionClick();
-    setState(() => _mapExpanded = !_mapExpanded);
-  }
-
-  void _zoomIn() {
-    HapticFeedback.selectionClick();
-    try {
-      final c = _mapController.camera;
-      _mapController.move(c.center, (c.zoom + 1).clamp(4.0, 19.0));
-    } catch (_) {}
-  }
-
-  void _zoomOut() {
-    HapticFeedback.selectionClick();
-    try {
-      final c = _mapController.camera;
-      _mapController.move(c.center, (c.zoom - 1).clamp(4.0, 19.0));
-    } catch (_) {}
-  }
-
-  void _flyToBus(StudentBusTransit transit) {
-    HapticFeedback.mediumImpact();
-    if (!transit.hasValidGps) return;
-    final pos = transit.liveBusPosition;
-    try {
-      _mapController.move(LatLng(pos.$1, pos.$2), 17.0);
-    } catch (_) {}
-  }
-
-  Future<void> _callDriver(String phone) async {
-    final uri = Uri.parse('tel:$phone');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
-    }
+    final controller = context.read<ParentController>();
+    Navigator.of(context).push(
+      PageRouteBuilder(
+        pageBuilder: (ctx, animation, secondaryAnimation) {
+          return ChangeNotifierProvider.value(
+            value: controller,
+            child: FullscreenOnlyMapView(
+              child: widget.child,
+              initialTransit: transit,
+              onDeboardTap: widget.onDeboardTap,
+            ),
+          );
+        },
+        transitionsBuilder: (ctx, animation, secondaryAnimation, child) {
+          return FadeTransition(opacity: animation, child: child);
+        },
+      ),
+    );
   }
 
   Future<void> _shareTrip(StudentBusTransit transit) async {
@@ -167,19 +151,22 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
       // cards below scroll. Only the card list scrolls.
       body: Column(
         children: [
-          SizedBox(
-            // Pull down on the cards (or tap expand) -> full-screen map.
-            height: _mapExpanded
-                ? MediaQuery.of(context).size.height
-                : MediaQuery.of(context).size.height * 0.45,
-            child: Stack(
+          // Scroll up: header shrinks away. Scroll down: header returns.
+          // Pull down a little more at the top: full-screen map.
+          AnimatedBuilder(
+            animation: _headerScale,
+            builder: (context, _) {
+              final screenH = MediaQuery.of(context).size.height;
+              final h = screenH * 0.45 * _headerScale.value;
+              if (h <= 0) return const SizedBox.shrink();
+              return SizedBox(
+                height: h,
+                child: Stack(
               fit: StackFit.expand,
               children: [
                   DarkBusMap(
                     transit: transit,
                     isDark: true,
-                    mapController: _mapController,
-                    interactive: _mapExpanded,
                   ),
                   // gradient fade into background
                   Positioned.fill(
@@ -214,10 +201,8 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               _GlassCircleButton(
-                                icon: _mapExpanded
-                                    ? Icons.close_fullscreen_rounded
-                                    : Icons.open_in_full_rounded,
-                                onTap: _toggleMapExpanded,
+                                icon: Icons.open_in_full_rounded,
+                                onTap: () => _openLegacyFullscreen(transit),
                               ),
                               const SizedBox(width: 8),
                               _GlassCircleButton(
@@ -230,52 +215,6 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                       ),
                     ),
                   ),
-                  // Previous fullscreen controls (shown in full-map mode):
-                  // zoom +/-, recenter, call driver, trip history.
-                  if (_mapExpanded)
-                    Positioned(
-                      right: 14,
-                      bottom: 150,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _GlassCircleButton(
-                            icon: Icons.add_rounded,
-                            onTap: _zoomIn,
-                          ),
-                          const SizedBox(height: 8),
-                          _GlassCircleButton(
-                            icon: Icons.remove_rounded,
-                            onTap: _zoomOut,
-                          ),
-                          const SizedBox(height: 8),
-                          _GlassCircleButton(
-                            icon: Icons.my_location_rounded,
-                            onTap: () => _flyToBus(transit),
-                          ),
-                          if (transit.driverPhone.trim().isNotEmpty) ...[
-                            const SizedBox(height: 8),
-                            _GlassCircleButton(
-                              icon: Icons.phone_rounded,
-                              onTap: () => _callDriver(transit.driverPhone),
-                            ),
-                          ],
-                          const SizedBox(height: 8),
-                          _GlassCircleButton(
-                            icon: Icons.timeline_rounded,
-                            onTap: () {
-                              HapticFeedback.selectionClick();
-                              BusTripHistorySheet.show(
-                                context,
-                                child: widget.child,
-                                transit: transit,
-                                notifications: controller.notifications,
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
                   // header over map
                   Positioned(
                     left: 16,
@@ -369,28 +308,47 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                   ),
               ],
             ),
+                );
+            },
           ),
           Expanded(
-            // Pull down at the top of the cards -> full-screen map.
+            // Scroll-linked header + pull-down-to-full-screen (see handler).
             child: NotificationListener<ScrollNotification>(
               onNotification: (notification) {
-                if (!_mapExpanded &&
-                    notification is OverscrollNotification &&
+                // Scroll up (content moves up): shrink header away.
+                // Scroll down: header grows back. Pull down a little more
+                // at the top (header already full): open old fullscreen map.
+                if (notification is OverscrollNotification &&
                     notification.overscroll < 0) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (mounted && !_mapExpanded) _toggleMapExpanded();
-                  });
+                  if (_headerScale.value >= 1.0) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted) _openLegacyFullscreen(transit);
+                    });
+                  } else {
+                    _headerScale.value = (_headerScale.value +
+                            (-notification.overscroll) / 250)
+                        .clamp(0.0, 1.0);
+                  }
                   return true;
+                }
+                if (notification is ScrollUpdateNotification) {
+                  final d = notification.scrollDelta ?? 0;
+                  if (d != 0) {
+                    final v =
+                        (_headerScale.value - d / 250).clamp(0.0, 1.0);
+                    if ((v - _headerScale.value).abs() > 0.002) {
+                      _headerScale.value = v;
+                    }
+                  }
                 }
                 return false;
               },
               child: ListView(
                 physics: const BouncingScrollPhysics(),
                 children: [
-                  if (!_mapExpanded)
-                    Center(
-                      child: GestureDetector(
-                        onTap: _toggleMapExpanded,
+                  Center(
+                    child: GestureDetector(
+                      onTap: () => _openLegacyFullscreen(transit),
                         child: Container(
                           margin: const EdgeInsets.only(top: 10),
                           padding: const EdgeInsets.symmetric(
@@ -468,17 +426,26 @@ class _GlassCircleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Solid dark button (readable on light map tiles), like the previous
+    // fullscreen floating buttons. No blur.
     return GestureDetector(
       onTap: onTap,
-      child: GlassCard(
-        blur: true,
-        radius: 22,
-        padding: const EdgeInsets.all(0),
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Icon(icon, color: Colors.white, size: 20),
+      child: Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: const Color(0xF21F2937),
+          shape: BoxShape.circle,
+          border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black45,
+              blurRadius: 8,
+              offset: Offset(0, 2),
+            ),
+          ],
         ),
+        child: Icon(icon, color: Colors.white, size: 20),
       ),
     );
   }

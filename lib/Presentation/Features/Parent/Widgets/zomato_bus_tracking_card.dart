@@ -3,11 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../Services/permission_service.dart';
-import '../../../../Theme/app_theme.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
-import 'uber_style_bus_map.dart';
-import 'fullscreen_bus_map_view.dart';
+import 'dark_bus_map.dart';
+import '../Screens/bus_trip_live_screen.dart';
 import 'google_bus_map_markers.dart';
 
 /// Zomato-style real-time bus tracking card that replaces the Enrolled Student Card
@@ -168,12 +167,16 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
     if (!allowed || !context.mounted) return;
 
     final controller = context.read<ParentController>();
+    // Expand icon (and card single-tap) opens the new trip screen as a full
+    // route above the tab scaffold, so the bottom pill is hidden only here.
+    // FullscreenOnlyMapView stays in the codebase as the fallback screen
+    // (still pushed from the notification-tap route).
     Navigator.of(context).push(
       PageRouteBuilder(
         pageBuilder: (ctx, animation, secondaryAnimation) {
           return ChangeNotifierProvider.value(
             value: controller,
-            child: FullscreenOnlyMapView(
+            child: BusTripLiveScreen(
               child: widget.child,
               initialTransit: widget.transit,
               onDeboardTap: widget.onDeboardTap,
@@ -189,7 +192,6 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final transit = widget.transit;
 
     return GestureDetector(
@@ -199,15 +201,16 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
       child: Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
-        color: AppTheme.card(context),
-        borderRadius: BorderRadius.circular(22),
+        // Dark rounded card (UI only; theme-independent like the trip screen).
+        color: const Color(0xFF05080D),
+        borderRadius: BorderRadius.circular(28),
         border: Border.all(
-          color: AppTheme.border(context),
-          width: 1.2,
+          color: Colors.white.withValues(alpha: 0.10),
+          width: 1.0,
         ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.3 : 0.06),
+            color: Colors.black.withValues(alpha: 0.35),
             blurRadius: 14,
             offset: const Offset(0, 4),
           ),
@@ -264,44 +267,26 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                           children: [
                             Flexible(
                               child: Text(
-                                'STUDENT ON BUS • LIVE',
-                                style: TextStyle(
-                                  fontSize: 10.5,
+                                transit.isReached
+                                    ? 'Trip Completed'
+                                    : '${transit.busNumber} • Live',
+                                style: const TextStyle(
+                                  fontSize: 16,
                                   fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.5,
-                                  color: isDark
-                                      ? const Color(0xFF34D399)
-                                      : const Color(0xFF059669),
+                                  color: Colors.white,
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            const SizedBox(width: 5),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 5, vertical: 1.5),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF59E0B)
-                                    .withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                transit.busNumber,
-                                style: const TextStyle(
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFFF59E0B),
-                                ),
-                              ),
-                            ),
                             if (transit.isServerStream && !transit.isReached) ...[
-                              const SizedBox(width: 5),
+                              const SizedBox(width: 6),
+                              // Unchanged badge (own 1 s ticker); dark-styled.
                               BusFreshnessBadge(
                                 lastFixAt: transit.lastFixReceivedAt,
                                 lastSeenAt: transit.busLastSeenAt,
                                 busOnline: transit.busOnline,
-                                isDark: isDark,
+                                isDark: true,
                                 compact: true,
                               ),
                             ],
@@ -317,6 +302,35 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
 
 
           
+          // Large green distance ("--" until the server sends trip stats).
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  transit.distanceKm == null
+                      ? '--'
+                      : transit.distanceKm!.toStringAsFixed(1),
+                  style: const TextStyle(
+                    fontSize: 34,
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFF34D399),
+                    height: 1.0,
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 5, left: 4),
+                  child: Text('KM',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white54)),
+                ),
+              ],
+            ),
+          ),
+
           // 2. THE ZOMATO-STYLE MAP INTERFACE (DRAGGABLE TO SINK OR EXPAND)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -327,16 +341,15 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                 duration: _heightController.isAnimating ? Duration.zero : const Duration(milliseconds: 100),
                 height: _mapHeight,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
+                  color: const Color(0xFF0B0F14),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.12)
-                        : const Color(0xFFCBD5E1),
-                    width: 1.2,
+                    color: Colors.white.withValues(alpha: 0.12),
+                    width: 1.0,
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.06),
+                      color: Colors.black.withValues(alpha: 0.25),
                       blurRadius: 10,
                       offset: const Offset(0, 3),
                     ),
@@ -347,17 +360,16 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                   clipBehavior: Clip.antiAliasWithSaveLayer,
                   child: Stack(
                     children: [
-                      // Animated Uber-style live bus map
+                      // Dark live-bus map preview (same road/pickup logic).
                       Positioned.fill(
-                        child: UberStyleBusMap(
+                        child: DarkBusMap(
                           transit: transit,
-                          isDark: isDark,
-                          onFullscreenTap: () => _showFullscreenMap(context),
+                          isDark: true,
                         ),
                       ),
 
                     // Floating Overlays on Map
-                    // Top Left: Speed & Live Status Pill
+                    // Top Left: Speed chip (same Moving/Halted text logic)
                     Positioned(
                       top: 10,
                       left: 10,
@@ -365,8 +377,7 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 5),
                         decoration: BoxDecoration(
-                          color: (isDark ? const Color(0xFF18181B) : Colors.white)
-                              .withValues(alpha: 0.92),
+                          color: const Color(0xFF18181B).withValues(alpha: 0.92),
                           borderRadius: BorderRadius.circular(20),
                           boxShadow: [
                             BoxShadow(
@@ -404,7 +415,7 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                       ),
                     ),
 
-                    // Top Right: Fullscreen Button (Opens Fullscreen ONLY Map!)
+                    // Top Right: Expand icon -> BusTripLiveScreen (full route)
                     Positioned(
                       top: 10,
                       right: 10,
@@ -414,8 +425,7 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                           height: 32,
                           width: 32,
                           decoration: BoxDecoration(
-                            color: (isDark ? const Color(0xFF18181B) : Colors.white)
-                                .withValues(alpha: 0.92),
+                            color: const Color(0xFF18181B).withValues(alpha: 0.92),
                             shape: BoxShape.circle,
                             boxShadow: [
                               BoxShadow(
@@ -425,10 +435,10 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                               ),
                             ],
                           ),
-                          child: Icon(
+                          child: const Icon(
                             Icons.open_in_full_rounded,
                             size: 15,
-                            color: AppTheme.text(context),
+                            color: Colors.white,
                           ),
                         ),
                       ),
@@ -442,8 +452,7 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                         padding: const EdgeInsets.symmetric(
                             horizontal: 10, vertical: 5),
                         decoration: BoxDecoration(
-                          color: (isDark ? const Color(0xFF18181B) : Colors.white)
-                              .withValues(alpha: 0.92),
+                          color: const Color(0xFF18181B).withValues(alpha: 0.92),
                           borderRadius: BorderRadius.circular(10),
                           boxShadow: [
                             BoxShadow(
@@ -454,10 +463,10 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                         ),
                         child: Text(
                           transit.destinationTitle,
-                          style: TextStyle(
+                          style: const TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
-                            color: AppTheme.text(context),
+                            color: Colors.white,
                           ),
                         ),
                       ),
@@ -513,9 +522,7 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                   width: 38,
                   height: 4.5,
                   decoration: BoxDecoration(
-                    color: isDark
-                        ? Colors.white.withValues(alpha: 0.22)
-                        : const Color(0xFFCBD5E1),
+                    color: Colors.white.withValues(alpha: 0.22),
                     borderRadius: BorderRadius.circular(3),
                   ),
                 ),
@@ -553,12 +560,8 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                               fontSize: 17,
                               fontWeight: FontWeight.w800,
                               color: transit.isReached
-                                  ? (isDark
-                                      ? const Color(0xFF34D399)
-                                      : const Color(0xFF059669))
-                                  : (isDark
-                                      ? Colors.white
-                                      : const Color(0xFF0F172A)),
+                                  ? const Color(0xFF34D399)
+                                  : Colors.white,
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -567,10 +570,10 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                             const SizedBox(height: 2),
                             Text(
                               'Bus arrived • Tap Pass on Bus to exit',
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
-                                color: AppTheme.textSecondary(context),
+                                color: Colors.white54,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -583,10 +586,10 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                               !transit.hasValidGps
                                   ? 'Awaiting GPS signal from bus device'
                                   : 'Started from ${transit.pickupLocation}${transit.currentSpeed > 0 ? ' • ${transit.currentSpeed.toStringAsFixed(0)} km/h' : ''}',
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
-                                color: AppTheme.textSecondary(context),
+                                color: Colors.white54,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -629,14 +632,14 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                 ),
                 const SizedBox(height: 12),
 
-                // Driver, Bus & Contact Tile
+                // Driver, Bus & Contact Tile (dark translucent; same tap logic)
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: AppTheme.surface(context),
+                    color: Colors.white.withValues(alpha: 0.05),
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(
-                      color: AppTheme.border(context),
+                      color: Colors.white.withValues(alpha: 0.10),
                       width: 1,
                     ),
                   ),
@@ -662,10 +665,10 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                               transit.driverName.trim().isNotEmpty
                                   ? transit.driverName
                                   : 'Transport Crew',
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.bold,
-                                color: AppTheme.text(context),
+                                color: Colors.white,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -677,10 +680,10 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                                   : (transit.busNumber.trim().isNotEmpty
                                       ? 'Bus ${transit.busNumber}${transit.pickupLocation.trim().isNotEmpty ? ' • ${transit.pickupLocation}' : ''}'
                                       : 'Live Bus Telemetry'),
-                              style: TextStyle(
+                              style: const TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w500,
-                                color: AppTheme.textSecondary(context),
+                                color: Colors.white54,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,

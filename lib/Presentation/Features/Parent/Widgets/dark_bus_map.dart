@@ -37,10 +37,17 @@ class _DarkBusMapState extends State<DarkBusMap>
 
   String get _token => (dotenv.env['MAPBOX_PUBLIC_TOKEN'] ?? '').trim();
 
+  // UI-only tile choice: Mapbox dark when a token is configured (per-flavor
+  // MAPBOX_PUBLIC_TOKEN), otherwise a dark raster fallback so the preview
+  // never renders blank. Road-line logic below is unchanged either way.
   String get _tileUrl {
-    if (_token.isEmpty) return '';
-    return 'https://api.mapbox.com/styles/v1/mapbox/dark-v11/tiles/512/{z}/{x}/{y}@2x?access_token=$_token';
+    if (_token.isNotEmpty) {
+      return 'https://api.mapbox.com/styles/v1/mapbox/dark-v11/tiles/512/{z}/{x}/{y}@2x?access_token=$_token';
+    }
+    return 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
   }
+
+  bool get _useMapbox512 => _token.isNotEmpty;
 
   @override
   void initState() {
@@ -146,16 +153,6 @@ class _DarkBusMapState extends State<DarkBusMap>
         ),
       );
     }
-    if (_token.isEmpty) {
-      return Container(
-        color: const Color(0xFF0B0F14),
-        child: const Center(
-          child: Text('Map unavailable (no token)',
-              style: TextStyle(color: Colors.white54, fontSize: 12)),
-        ),
-      );
-    }
-
     final busLoc = _getBusLocation();
     final LatLng? pickupPoint = resolvePickupSpot(widget.transit);
 
@@ -191,10 +188,12 @@ class _DarkBusMapState extends State<DarkBusMap>
                 children: [
                   TileLayer(
                     urlTemplate: _tileUrl,
+                    // Only used by the {s} fallback template; ignored otherwise.
+                    subdomains: const ['a', 'b', 'c', 'd'],
                     userAgentPackageName: 'com.intelliattend.parent',
                     maxZoom: 19,
-                    tileDimension: 512,
-                    zoomOffset: -1,
+                    tileDimension: _useMapbox512 ? 512 : 256,
+                    zoomOffset: _useMapbox512 ? -1 : 0,
                   ),
                   if (roadPoints.length >= 2)
                     PolylineLayer(

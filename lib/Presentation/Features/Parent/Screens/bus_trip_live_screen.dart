@@ -1,7 +1,8 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
@@ -72,7 +73,9 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
     final transit = controller.childTransit(widget.child.id) ?? _transit;
     _transit = transit;
 
-    final distance = transit.distanceKm ?? 0.0;
+    // Placeholder until the server sends trip stats: "--" when absent.
+    final distanceLabel =
+        transit.distanceKm == null ? '--' : transit.distanceKm!.toStringAsFixed(1);
 
     return Scaffold(
       backgroundColor: const Color(0xFF05080D),
@@ -157,19 +160,37 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            BusFreshnessBadge(
-                              lastFixAt: transit.lastFixReceivedAt,
-                              lastSeenAt: transit.busLastSeenAt,
-                              busOnline: transit.busOnline,
-                              isDark: true,
-                              compact: true,
+                            // Blur is allowed only here (top buttons + this
+                            // chip) and only when GLASS_BLUR is enabled; the
+                            // badge's own 1 s ticker logic is unchanged.
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(10),
+                              child: GlassCard.blurEnabled
+                                  ? BackdropFilter(
+                                      filter: ImageFilter.blur(
+                                          sigmaX: 12, sigmaY: 12),
+                                      child: BusFreshnessBadge(
+                                        lastFixAt: transit.lastFixReceivedAt,
+                                        lastSeenAt: transit.busLastSeenAt,
+                                        busOnline: transit.busOnline,
+                                        isDark: true,
+                                        compact: true,
+                                      ),
+                                    )
+                                  : BusFreshnessBadge(
+                                      lastFixAt: transit.lastFixReceivedAt,
+                                      lastSeenAt: transit.busLastSeenAt,
+                                      busOnline: transit.busOnline,
+                                      isDark: true,
+                                      compact: true,
+                                    ),
                             ),
                           ],
                         ),
                         const SizedBox(height: 4),
                         Text(
                           _title,
-                          style: GoogleFonts.inter(
+                          style: const TextStyle(
                               fontSize: 26,
                               fontWeight: FontWeight.w800,
                               color: Colors.white),
@@ -179,11 +200,11 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
                             Text(
-                              distance.toStringAsFixed(1),
-                              style: GoogleFonts.inter(
+                              distanceLabel,
+                              style: const TextStyle(
                                   fontSize: 40,
                                   fontWeight: FontWeight.w900,
-                                  color: const Color(0xFF34D399),
+                                  color: Color(0xFF34D399),
                                   height: 1.0),
                             ),
                             const Padding(

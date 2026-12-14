@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import '../Models/parent_models.dart';
 
@@ -10,29 +9,23 @@ class TripTimelineCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final textMuted = isDark ? Colors.white54 : const Color(0xFF64748B);
-    final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    // Only used on the dark BusTripLiveScreen: translucent dark fill, no blur.
+    const textMuted = Colors.white54;
+    const textPrimary = Colors.white;
     final events = transit.tripTimeline ?? const <TripTimelineEvent>[];
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.05)
-            : Colors.black.withValues(alpha: 0.03),
+        color: Colors.white.withValues(alpha: 0.05),
         borderRadius: BorderRadius.circular(28),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.10)
-              : Colors.black.withValues(alpha: 0.08),
-        ),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Trip Timeline',
-              style: GoogleFonts.inter(
+          const Text('Trip Timeline',
+              style: TextStyle(
                   fontSize: 15, fontWeight: FontWeight.w700, color: textPrimary)),
           const SizedBox(height: 8),
           if (events.isEmpty)

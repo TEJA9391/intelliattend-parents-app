@@ -1,14 +1,29 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intelli_attend_faculty/Core/Models/websocket_event.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Parent/Controllers/parent_controller.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Parent/Models/parent_models.dart';
+import 'package:intelli_attend_faculty/Presentation/Features/Parent/Widgets/fullscreen_bus_map_view.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Parent/Widgets/google_bus_map_markers.dart';
 import 'package:intelli_attend_faculty/Services/road_route_service.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUpAll(() {
+    SharedPreferences.setMockInitialValues({});
+    const channel = MethodChannel('dexterous.com/flutter/local_notifications');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'initialize') return true;
+      return null;
+    });
+  });
 
   group('Parent Bus RFID Transit Tests', () {
     test('Default normal state: Child is not on bus', () {
@@ -53,7 +68,8 @@ void main() {
       controller.dispose();
     });
 
-    test('StudentBusTransit.fromJson parses live non-Bangalore GPS & direction', () {
+    test('StudentBusTransit.fromJson parses live non-Bangalore GPS & direction',
+        () {
       final transit = StudentBusTransit.fromJson('child_1', {
         'trip_id': 'trip_901',
         'stage': 'boarded',
@@ -82,14 +98,18 @@ void main() {
       expect(transit.pickupLocation, equals('Jubilee Hills Checkpost'));
       expect(transit.currentSpeed, equals(34.5));
       expect(transit.liveBusPosition, equals((17.4310, 78.4190)));
-      expect(transit.routePoints, equals([
-        [17.4285, 78.4126],
-        [17.4310, 78.4190],
-      ]));
+      expect(
+          transit.routePoints,
+          equals([
+            [17.4285, 78.4126],
+            [17.4310, 78.4190],
+          ]));
       expect(transit.hasValidGps, isTrue);
     });
 
-    test('WebSocket incremental GPS updates preserve metadata and emit notifications', () {
+    test(
+        'WebSocket incremental GPS updates preserve metadata and emit notifications',
+        () {
       final controller = ParentController();
       addTearDown(controller.dispose);
 
@@ -162,10 +182,277 @@ void main() {
         isTrue,
       );
     });
+
+    test(
+        'Step 0 regression: is_on_bus=false without confirmed arrival during IN trip does not exit',
+        () {
+      final controller = ParentController();
+      addTearDown(controller.dispose);
+
+      // Student boards bus (IN trip active).
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_in_guard',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
+      expect(controller.isChildIdOnBus('child_1'), isTrue);
+
+      // Spurious /transit poll or WS packet with is_on_bus=false but no
+      // confirmed arrival (stage != alighted/reached* and reached_at == null).
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_in_guard',
+        'stage': 'in_transit',
+        'direction': 'IN',
+        'is_on_bus': false,
+        'lat': 15.4655,
+        'lng': 78.4539,
+      }));
+
+      final current = controller.childTransit('child_1')!;
+      expect(current.isOnBus, isTrue);
+      expect(current.isConfirmedArrival, isFalse);
+      expect(current.reachedAt, isNull);
+    });
+
+    testWidgets(
+        'Step 0 regression: FullscreenOnlyMapView stays open on unconfirmed is_on_bus=false and exits 5s after alighted with reached_at',
+        (tester) async {
+      final controller = ParentController();
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_exit_5s',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'bus_number': 'Bus #14',
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
+
+      final initialTransit = controller.childTransit('child_1')!;
+      final child = controller.children.firstWhere((c) => c.id == 'child_1');
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ParentController>.value(
+          value: controller,
+          child: MaterialApp(
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: TextButton(
+                  onPressed: () {
+                    Navigator.of(ctx).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => FullscreenOnlyMapView(
+                          child: child,
+                          initialTransit: initialTransit,
+                          onDeboardTap: () {},
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('Open Map'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open Map'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(FullscreenOnlyMapView), findsOneWidget);
+
+      // 1. Unconfirmed is_on_bus=false must NOT schedule exit or pop map.
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_exit_5s',
+        'stage': 'in_transit',
+        'direction': 'IN',
+        'is_on_bus': false,
+      }));
+      await tester.pump(const Duration(seconds: 6));
+      expect(find.byType(FullscreenOnlyMapView), findsOneWidget);
+      expect(controller.isChildIdOnBus('child_1'), isTrue);
+
+      // 2. Confirmed arrival (alighted + reached_at) waits 5 s, then exits both.
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_exit_5s',
+        'stage': 'alighted',
+        'direction': 'OUT',
+        'is_on_bus': false,
+        'reached_at': DateTime.now().toUtc().toIso8601String(),
+      }));
+      await tester.pump(); // rebuild widget so _maybeScheduleAutoExit starts the 5 s timer at t=0
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byType(FullscreenOnlyMapView), findsOneWidget);
+      expect(controller.isChildIdOnBus('child_1'), isTrue);
+
+      await tester.pump(const Duration(seconds: 1, milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byType(FullscreenOnlyMapView), findsNothing);
+      expect(controller.isChildIdOnBus('child_1'), isFalse);
+      expect(controller.childTransit('child_1')!.isConfirmedArrival, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    });
+
+    test(
+        'Stale-trip release: 3 consecutive unconfirmed is_on_bus=false responses leave map',
+        () {
+      final controller = ParentController();
+      addTearDown(controller.dispose);
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_stale_streak',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
+      expect(controller.isChildIdOnBus('child_1'), isTrue);
+
+      for (var i = 1; i <= 2; i++) {
+        controller.handleWsEventForTest(WebSocketEvent.fromJson({
+          'type': 'bus_transit_update',
+          'child_id': 'child_1',
+          'trip_id': 'trip_stale_streak',
+          'stage': 'in_transit',
+          'direction': 'IN',
+          'is_on_bus': false,
+        }));
+        expect(controller.isChildIdOnBus('child_1'), isTrue,
+            reason: 'Response #$i must still hold live map');
+      }
+
+      // 3rd consecutive unconfirmed is_on_bus=false triggers stale-trip release.
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_stale_streak',
+        'stage': 'idle',
+        'direction': 'IN',
+        'is_on_bus': false,
+      }));
+      expect(controller.isChildIdOnBus('child_1'), isFalse);
+      expect(controller.childTransit('child_1')!.isConfirmedArrival, isFalse);
+    });
+
+    test(
+        'Stale-trip release: 5 minutes without a position fix accepts unconfirmed is_on_bus=false',
+        () {
+      var now = DateTime.utc(2026, 12, 14, 4, 0, 0);
+      final controller = ParentController(clock: () => now);
+      addTearDown(controller.dispose);
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_stale_timeout',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
+      expect(controller.isChildIdOnBus('child_1'), isTrue);
+
+      // Advance clock past 5 minutes with no new position fixes.
+      now = now.add(const Duration(minutes: 5, seconds: 1));
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_stale_timeout',
+        'stage': 'in_transit',
+        'direction': 'IN',
+        'is_on_bus': false,
+      }));
+      expect(controller.isChildIdOnBus('child_1'), isFalse);
+      expect(controller.childTransit('child_1')!.isConfirmedArrival, isFalse);
+    });
+
+    test(
+        'parseServerDateTime handles both naive and timezone-aware ISO strings for reached_at, boarded_at, and deboarded_at',
+        () {
+      final expectedUtc = DateTime.utc(2026, 12, 14, 3, 7, 8, 123);
+
+      final naiveIso = StudentBusTransit.fromJson('child_1', {
+        'trip_id': 'trip_dt_naive',
+        'stage': 'alighted',
+        'direction': 'OUT',
+        'is_on_bus': false,
+        'boarded_at': '2026-12-14T03:07:08.123000',
+        'reached_at': '2026-12-14 03:07:08.123000',
+        'deboarded_at': '2026-12-14T03:07:08.123000',
+      });
+      expect(naiveIso.boardedAt.toUtc(), equals(expectedUtc));
+      expect(naiveIso.reachedAt?.toUtc(), equals(expectedUtc));
+      expect(naiveIso.deboardedAt?.toUtc(), equals(expectedUtc));
+
+      final awareIso = StudentBusTransit.fromJson('child_1', {
+        'trip_id': 'trip_dt_aware',
+        'stage': 'alighted',
+        'direction': 'OUT',
+        'is_on_bus': false,
+        'boarded_at': '2026-12-14T03:07:08.123000Z',
+        'reached_at': '2026-12-14T03:07:08.123000+00:00',
+        'deboarded_at': '2026-12-14T08:37:08.123000+05:30',
+      });
+      expect(awareIso.boardedAt.toUtc(), equals(expectedUtc));
+      expect(awareIso.reachedAt?.toUtc(), equals(expectedUtc));
+      expect(awareIso.deboardedAt?.toUtc(), equals(expectedUtc));
+    });
   });
 
   group('RoadRouteService & Road Polyline Tests', () {
-    test('parseOsrmGeoJson converts GeoJSON [lng, lat] to LatLng(lat, lng)', () {
+    Dio osrmDio() {
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {
+                  'routes': [
+                    {
+                      'geometry': {
+                        'coordinates': [
+                          [78.4000, 17.4500],
+                          [78.4010, 17.4510],
+                          [78.4025, 17.4520],
+                        ],
+                      },
+                    },
+                  ],
+                },
+              ),
+            );
+          },
+        ),
+      );
+      return dio;
+    }
+
+    test('parseOsrmGeoJson converts GeoJSON [lng, lat] to LatLng(lat, lng)',
+        () {
       final parsed = RoadRouteService.parseOsrmGeoJson({
         'routes': [
           {
@@ -199,7 +486,8 @@ void main() {
       expect(service.getRouteOrFallback(pickup, jitterNearPickup), isEmpty);
     });
 
-    test('Returns OSRM road route when moved >= 15m and falls back cleanly', () async {
+    test('Returns OSRM road route when moved >= 15m and falls back cleanly',
+        () async {
       final dio = Dio();
       dio.interceptors.add(
         InterceptorsWrapper(
@@ -249,6 +537,120 @@ void main() {
       final polylines = buildGoogleRoadPolylines(cachedRoad);
       expect(polylines.length, equals(2));
     });
+
+    test('Moving bus beyond cached target: road line ends at moving bus',
+        () async {
+      final service = RoadRouteService.withDio(osrmDio());
+      const pickup = LatLng(17.4500, 78.4000);
+      const movedBus = LatLng(17.4520, 78.4025);
+      const beyondBus = LatLng(17.4530, 78.4040);
+
+      service.getRouteOrFallback(pickup, movedBus, isMoving: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final roadLine = service.getRouteOrFallback(
+        pickup,
+        beyondBus,
+        targetBus: beyondBus,
+        isMoving: true,
+      );
+      // Road geometry retained, final segment reaches the moving puck.
+      expect(roadLine.length, equals(4));
+      expect(roadLine[1].latitude, closeTo(17.4510, 1e-6));
+      expect(roadLine.last, equals(beyondBus));
+    });
+
+    test('Moving bus back along road: line trims instead of overshooting',
+        () async {
+      final service = RoadRouteService.withDio(osrmDio());
+      const pickup = LatLng(17.4500, 78.4000);
+      const movedBus = LatLng(17.4520, 78.4025);
+      const midBus = LatLng(17.4510, 78.4010);
+
+      service.getRouteOrFallback(pickup, movedBus, isMoving: true);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final roadLine = service.getRouteOrFallback(
+        pickup,
+        midBus,
+        targetBus: midBus,
+        isMoving: true,
+      );
+      expect(roadLine.last, equals(midBus));
+      expect(
+        roadLine.any((p) => p == movedBus),
+        isFalse,
+        reason: 'line must not overshoot past the moving bus',
+      );
+    });
+
+    test('New tripId discards previous trip cached road line', () async {
+      final service = RoadRouteService.withDio(osrmDio());
+      const pickup = LatLng(17.4500, 78.4000);
+      const movedBus = LatLng(17.4520, 78.4025);
+      const midRoadPoint = LatLng(17.4510, 78.4010);
+
+      service.getRouteOrFallback(
+        pickup,
+        movedBus,
+        tripId: 'trip-1',
+        isMoving: true,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        service
+            .getRouteOrFallback(
+              pickup,
+              movedBus,
+              tripId: 'trip-1',
+              isMoving: true,
+            )
+            .any((p) => p == midRoadPoint),
+        isTrue,
+      );
+
+      final newTripLine = service.getRouteOrFallback(
+        pickup,
+        movedBus,
+        tripId: 'trip-2',
+        isMoving: true,
+      );
+      expect(newTripLine, equals([pickup, movedBus]));
+    });
+
+    test('OSRM failure: clean fallback without refetching every rebuild',
+        () async {
+      var requests = 0;
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            requests++;
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                type: DioExceptionType.connectionError,
+                error: 'offline',
+              ),
+            );
+          },
+        ),
+      );
+      final service = RoadRouteService.withDio(dio);
+      const pickup = LatLng(17.4500, 78.4000);
+      const movedBus = LatLng(17.4520, 78.4025);
+
+      expect(
+        service.getRouteOrFallback(pickup, movedBus, isMoving: true),
+        equals([pickup, movedBus]),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(
+        service.getRouteOrFallback(pickup, movedBus, isMoving: true),
+        equals([pickup, movedBus]),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(requests, equals(1));
+    });
   });
 }
-

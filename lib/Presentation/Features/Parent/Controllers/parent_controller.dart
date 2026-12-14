@@ -24,8 +24,9 @@ import '../Models/parent_models.dart';
 class ParentController extends ChangeNotifier {
   StreamSubscription<WebSocketEvent>? _wsSubscription;
   StreamSubscription<Map<String, dynamic>>? _fcmSubscription;
+  final DateTime Function() _clock;
 
-  ParentController() {
+  ParentController({DateTime Function()? clock}) : _clock = clock ?? DateTime.now {
     _initMockData();
     _wsSubscription = WebSocketService().events.listen(_handleWsEvent);
     _fcmSubscription = SyncFcmHandler.parentEvents.listen(_handleFcmEvent);
@@ -1173,6 +1174,9 @@ class ParentController extends ChangeNotifier {
   final Map<String, StudentBusTransit> _childTransits = {};
   Timer? _transitSimulationTimer;
   Timer? _liveTransitPollTimer;
+  final Map<String, Timer> _reachedAutoExitTimers = {};
+  final Map<String, int> _unconfirmedOffBusCounts = {};
+  final Map<String, DateTime> _lastLivePositionFixAt = {};
   bool _disposed = false;
   final Set<String> _notifiedTransitStages = {};
 
@@ -1184,6 +1188,10 @@ class ParentController extends ChangeNotifier {
 
   @visibleForTesting
   void handleWsEventForTest(WebSocketEvent event) => _handleWsEvent(event);
+
+  /// Applies an incoming transit FCM payload (e.g. from tapping a notification).
+  void applyTransitNotificationPayload(Map<String, dynamic> data) =>
+      _handleFcmEvent(data);
 
   @visibleForTesting
   void handleFcmEventForTest(Map<String, dynamic> data) => _handleFcmEvent(data);
@@ -1259,11 +1267,83 @@ class ParentController extends ChangeNotifier {
     _transitSimulationTimer = null;
 
     final previous = _childTransits[childId];
-    final transit = (previous != null && previous.isServerStream)
+    if (incoming.isOnBus) {
+      _unconfirmedOffBusCounts[childId] = 0;
+      if (incoming.hasValidGps || previous == null || !previous.isOnBus) {
+        _lastLivePositionFixAt[childId] = _clock();
+      }
+    } else if (previous != null &&
+        previous.isOnBus &&
+        previous.isServerStream &&
+        !incoming.isConfirmedArrival) {
+      final streak = (_unconfirmedOffBusCounts[childId] ?? 0) + 1;
+      final lastFixAt = _lastLivePositionFixAt[childId] ?? previous.boardedAt;
+      final noFixAge = _clock().difference(lastFixAt);
+      final staleNoFix = noFixAge >= const Duration(minutes: 5);
+      if (streak < 3 && !staleNoFix) {
+        _unconfirmedOffBusCounts[childId] = streak;
+        if (kDebugMode) {
+          debugPrint(
+            '[ParentTransit] Ignored unconfirmed is_on_bus=false during IN trip '
+            'for child=$childId (streak=$streak/3, noFixAge=${noFixAge.inSeconds}s, '
+            'stage=${incoming.stage.name}, reachedAt=${incoming.reachedAt})',
+          );
+        }
+        return;
+      }
+      if (kDebugMode) {
+        debugPrint(
+          '[ParentTransit] Releasing stale live trip for child=$childId '
+          '(unconfirmedStreak=$streak, noFixAge=${noFixAge.inSeconds}s)',
+        );
+      }
+      _unconfirmedOffBusCounts.remove(childId);
+      _lastLivePositionFixAt.remove(childId);
+    } else if (incoming.isConfirmedArrival) {
+      _unconfirmedOffBusCounts.remove(childId);
+      _lastLivePositionFixAt.remove(childId);
+    }
+    var transit = (previous != null && previous.isServerStream)
         ? incoming.mergeWithPrevious(previous)
         : incoming;
+    final confirmedEnd = transit.isServerStream
+        ? transit.isConfirmedArrival
+        : transit.isReached;
+    if (confirmedEnd &&
+        transit.reachedAt == null &&
+        transit.deboardedAt == null) {
+      transit = transit.copyWith(reachedAt: DateTime.now());
+    }
+    // Keep ZomatoBusTrackingCard visible for 5 s on OUT arrival before
+    // returning to Enrolled Student card (matches FullscreenOnlyMapView).
+    if (previous != null &&
+        previous.isOnBus &&
+        confirmedEnd &&
+        !transit.isOnBus) {
+      transit = transit.copyWith(isOnBus: true);
+    }
     _childTransits[childId] = transit;
     _syncLiveTransitPolling();
+
+    if (transit.isOnBus && confirmedEnd) {
+      _reachedAutoExitTimers[childId] ??= Timer(
+        const Duration(seconds: 5),
+        () {
+          _reachedAutoExitTimers.remove(childId);
+          if (_disposed) return;
+          final active = _childTransits[childId];
+          final activeConfirmed = active != null &&
+              (active.isServerStream
+                  ? active.isConfirmedArrival
+                  : active.isReached);
+          if (active != null && active.isOnBus && activeConfirmed) {
+            tapRfidDeboardBus(childId);
+          }
+        },
+      );
+    } else {
+      _reachedAutoExitTimers.remove(childId)?.cancel();
+    }
 
     final isBoardingTransition = transit.isOnBus &&
         (previous == null || !previous.isOnBus || !previous.isServerStream);
@@ -1540,7 +1620,7 @@ class ParentController extends ChangeNotifier {
           // If already reached destination, automatically exit live tracking
           if (current.isReached) {
             final targetChildId = childId;
-            Timer(const Duration(milliseconds: 1500), () {
+            Timer(const Duration(seconds: 5), () {
               final active = _childTransits[targetChildId];
               if (active != null && active.isOnBus) {
                 tapRfidDeboardBus(targetChildId);
@@ -1584,9 +1664,9 @@ class ParentController extends ChangeNotifier {
             );
             anyUpdated = true;
 
-            // Automatically exit location tracking and return to dashboard after arriving
+            // Automatically exit location tracking and return to dashboard after 5s
             final targetChildId = childId;
-            Timer(const Duration(milliseconds: 2000), () {
+            Timer(const Duration(seconds: 5), () {
               final active = _childTransits[targetChildId];
               if (active != null && active.isOnBus) {
                 tapRfidDeboardBus(targetChildId);
@@ -1956,6 +2036,12 @@ class ParentController extends ChangeNotifier {
     _fcmSubscription?.cancel();
     _transitSimulationTimer?.cancel();
     _liveTransitPollTimer?.cancel();
+    for (final t in _reachedAutoExitTimers.values) {
+      t.cancel();
+    }
+    _reachedAutoExitTimers.clear();
+    _unconfirmedOffBusCounts.clear();
+    _lastLivePositionFixAt.clear();
     super.dispose();
   }
 

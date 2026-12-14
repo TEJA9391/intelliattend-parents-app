@@ -794,6 +794,17 @@ class StudentBusTransit {
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
 
+    DateTime? parseServerDateTime(dynamic raw) {
+      final s = (raw ?? '').toString().trim();
+      if (s.isEmpty) return null;
+      final hasOffset = s.endsWith('Z') ||
+          s.endsWith('z') ||
+          RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(s);
+      final normalized = hasOffset ? s : '${s.replaceFirst(' ', 'T')}Z';
+      return DateTime.tryParse(normalized)?.toLocal() ??
+          DateTime.tryParse(s)?.toLocal();
+    }
+
     final rawStops = json['stops'] is List
         ? (json['stops'] as List)
         : (tripMap['stops'] is List ? (tripMap['stops'] as List) : const []);
@@ -876,8 +887,8 @@ class StudentBusTransit {
       _ => TransitStage.inTransit,
     };
 
-    final deboardedAt = DateTime.tryParse(
-        (json['deboarded_at'] ?? tripMap['deboarded_at'] ?? '').toString());
+    final deboardedAt = parseServerDateTime(
+        json['deboarded_at'] ?? tripMap['deboarded_at']);
     final hasActiveTrip = json['is_on_bus'] is bool
         ? json['is_on_bus'] as bool
         : (activeTripRaw == false ||
@@ -1029,12 +1040,11 @@ class StudentBusTransit {
               tripMap['card_uid'] ??
               '')
           .toString(),
-      boardedAt: DateTime.tryParse(
-              (json['boarded_at'] ??
-                      json['detected_at_utc'] ??
-                      tripMap['boarded_at'] ??
-                      '')
-                  .toString()) ??
+      boardedAt: parseServerDateTime(
+            json['boarded_at'] ??
+                json['detected_at_utc'] ??
+                tripMap['boarded_at'],
+          ) ??
           DateTime.now(),
       pickupLocation: pickupName,
       destinationCampus:
@@ -1070,8 +1080,9 @@ class StudentBusTransit {
       pickupLng: parsedPickupLng,
       tripId: (json['trip_id'] ?? tripMap['trip_id'] ?? tripMap['id'])?.toString(),
       serverRoutePoints: parsedRoutePoints,
-      reachedAt: DateTime.tryParse(
-          (json['reached_at'] ?? tripMap['reached_at'] ?? '').toString()),
+      reachedAt: parseServerDateTime(
+        json['reached_at'] ?? tripMap['reached_at'],
+      ),
       deboardedAt: deboardedAt,
       isServerStream: true,
       isMoving: json['is_moving'] is bool
@@ -1086,7 +1097,7 @@ class StudentBusTransit {
                     busMap['speed'],
                 0.0,
               ) >=
-              1.5,
+              2.0,
       recentEvents: recentEvents,
     );
   }
@@ -1096,6 +1107,13 @@ class StudentBusTransit {
       stage == TransitStage.reachedSchool ||
       stage == TransitStage.reachedHome ||
       stage == TransitStage.droppedAtCampus;
+
+  bool get isConfirmedArrival =>
+      reachedAt != null ||
+      deboardedAt != null ||
+      stage == TransitStage.droppedAtCampus ||
+      stage == TransitStage.reachedSchool ||
+      stage == TransitStage.reachedHome;
 
   String get destinationTitle =>
       destinationType == TransitDestinationType.school
@@ -1204,7 +1222,7 @@ class StudentBusTransit {
     return (lat, lng);
   }
 
-  bool get isVehicleMoving => !isReached && (isMoving || currentSpeed >= 1.5);
+  bool get isVehicleMoving => !isReached && (isMoving || currentSpeed >= 2.0);
 
   StudentBusTransit copyWith({
     bool? isOnBus,

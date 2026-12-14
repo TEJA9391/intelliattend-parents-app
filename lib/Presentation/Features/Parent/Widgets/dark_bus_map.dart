@@ -14,11 +14,19 @@ class DarkBusMap extends StatefulWidget {
   final bool isDark;
   final VoidCallback? onFullscreenTap;
 
+  /// Optional external controller (trip screen zoom/recenter buttons).
+  final MapController? mapController;
+
+  /// When true the map accepts pan/zoom gestures and does not auto-follow.
+  final bool interactive;
+
   const DarkBusMap({
     super.key,
     required this.transit,
     required this.isDark,
     this.onFullscreenTap,
+    this.mapController,
+    this.interactive = false,
   });
 
   @override
@@ -37,14 +45,14 @@ class _DarkBusMapState extends State<DarkBusMap>
 
   String get _token => (dotenv.env['MAPBOX_PUBLIC_TOKEN'] ?? '').trim();
 
-  // UI-only tile choice: Mapbox dark when a token is configured (per-flavor
-  // MAPBOX_PUBLIC_TOKEN), otherwise a dark raster fallback so the preview
-  // never renders blank. Road-line logic below is unchanged either way.
+  // Same Google tiles as the previous UberStyleBusMap (keyless, already
+  // proven in this app). Mapbox dark is used only if a token is configured.
+  // Road-line logic below is unchanged either way.
   String get _tileUrl {
     if (_token.isNotEmpty) {
       return 'https://api.mapbox.com/styles/v1/mapbox/dark-v11/tiles/512/{z}/{x}/{y}@2x?access_token=$_token';
     }
-    return 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
+    return 'https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}';
   }
 
   bool get _useMapbox512 => _token.isNotEmpty;
@@ -52,7 +60,7 @@ class _DarkBusMapState extends State<DarkBusMap>
   @override
   void initState() {
     super.initState();
-    _mapController = MapController();
+    _mapController = widget.mapController ?? MapController();
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
@@ -102,7 +110,8 @@ class _DarkBusMapState extends State<DarkBusMap>
       );
       _moveController.forward(from: 0);
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
+        // Interactive (full-map) mode: user controls the camera; don't fight.
+        if (mounted && !widget.interactive) {
           try {
             _mapController.move(newLoc, _mapController.camera.zoom);
           } catch (_) {}
@@ -114,7 +123,8 @@ class _DarkBusMapState extends State<DarkBusMap>
   @override
   void dispose() {
     _moveController.dispose();
-    _mapController.dispose();
+    // External controller is owned (and disposed) by the parent screen.
+    if (widget.mapController == null) _mapController.dispose();
     _pulseController.dispose();
     super.dispose();
   }
@@ -182,8 +192,11 @@ class _DarkBusMapState extends State<DarkBusMap>
                   initialZoom: 15.0,
                   minZoom: 4.0,
                   maxZoom: 19.0,
-                  interactionOptions:
-                      const InteractionOptions(flags: InteractiveFlag.none),
+                  interactionOptions: InteractionOptions(
+                    flags: widget.interactive
+                        ? InteractiveFlag.all
+                        : InteractiveFlag.none,
+                  ),
                 ),
                 children: [
                   TileLayer(

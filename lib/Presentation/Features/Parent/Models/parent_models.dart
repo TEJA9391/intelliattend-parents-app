@@ -685,6 +685,103 @@ class StudentTransitStop {
   }
 }
 
+double _asDouble(dynamic v, double fallback) {
+  if (v == null) return fallback;
+  if (v is num) return v.toDouble();
+  final s = v.toString().trim();
+  if (s.isEmpty) return fallback;
+  return double.tryParse(s) ?? fallback;
+}
+
+int _asInt(dynamic v, int fallback) {
+  if (v == null) return fallback;
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  final s = v.toString().trim();
+  if (s.isEmpty) return fallback;
+  return int.tryParse(s) ?? fallback;
+}
+
+double? _nullableDouble(dynamic v) {
+  if (v == null) return null;
+  if (v is num) return v.toDouble();
+  final s = v.toString().trim();
+  if (s.isEmpty || s.toLowerCase() == 'null') return null;
+  return double.tryParse(s);
+}
+
+int? _nullableInt(dynamic v) {
+  if (v == null) return null;
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  final s = v.toString().trim();
+  if (s.isEmpty || s.toLowerCase() == 'null') return null;
+  return int.tryParse(s);
+}
+
+List<T>? _nullableList<T>(dynamic v, T Function(dynamic) factory) {
+  if (v == null) return null;
+  if (v is! List) return null;
+  return v.map(factory).toList(growable: false);
+}
+
+/// One per-km split in a bus trip (Apple-Fitness-style).
+class TripSplit {
+  final int km;
+  final double timeSec;
+  final double avgSpeedKph;
+
+  const TripSplit({
+    required this.km,
+    this.timeSec = 0.0,
+    this.avgSpeedKph = 0.0,
+  });
+
+  factory TripSplit.fromJson(dynamic raw) {
+    if (raw is Map) {
+      final km = _asInt(raw['km'] ?? raw['split_km'] ?? raw['index'], 0);
+      return TripSplit(
+        km: km,
+        timeSec: _asDouble(raw['time_sec'] ?? raw['time'] ?? raw['duration_sec'], 0.0),
+        avgSpeedKph: _asDouble(raw['avg_speed_kph'] ?? raw['avg_speed'] ?? raw['speed_kph'], 0.0),
+      );
+    }
+    return const TripSplit(km: 0);
+  }
+
+  Map<String, dynamic> toJson() => {
+        'km': km,
+        'time_sec': timeSec,
+        'avg_speed_kph': avgSpeedKph,
+      };
+}
+
+/// One event in the trip timeline.
+class TripTimelineEvent {
+  final String label;
+  final DateTime? at;
+
+  const TripTimelineEvent({required this.label, this.at});
+
+  factory TripTimelineEvent.fromJson(dynamic raw) {
+    if (raw is Map) {
+      return TripTimelineEvent(
+        label: (raw['label'] ?? raw['event'] ?? raw['title'] ?? '').toString(),
+        at: StudentBusTransit.parseServerDateTime(raw['at'] ?? raw['time'] ?? raw['timestamp']),
+      );
+    }
+    if (raw is String) {
+      return TripTimelineEvent(label: raw);
+    }
+    return const TripTimelineEvent(label: '');
+  }
+
+  Map<String, dynamic> toJson() => {
+        'label': label,
+        'at': at?.toIso8601String(),
+      };
+}
+
 /// Represents real-time bus transit tracking when RFID is scanned on the bus
 class StudentBusTransit {
   final String childId;
@@ -729,6 +826,17 @@ class StudentBusTransit {
   final int updateIntervalMs;
   final bool hasExplicitBoardedAt;
 
+  // Additive trip-stats (Apple-Fitness-style). Null when the server omits them
+  // (old payloads / older app versions). All nullable.
+  final double? tripTimeSec;
+  final double? elapsedSec;
+  final double? distanceKm;
+  final double? avgSpeedKph;
+  final double? maxSpeedKph;
+  final double? haltedTimeSec;
+  final int? stopsCount;
+  final List<TripSplit>? splits;
+  final List<TripTimelineEvent>? tripTimeline;
   const StudentBusTransit({
     required this.childId,
     this.isOnBus = false,
@@ -771,6 +879,15 @@ class StudentBusTransit {
     this.lastFixReceivedAt,
     this.updateIntervalMs = 2000,
     this.hasExplicitBoardedAt = true,
+    this.tripTimeSec,
+    this.elapsedSec,
+    this.distanceKm,
+    this.avgSpeedKph,
+    this.maxSpeedKph,
+    this.haltedTimeSec,
+    this.stopsCount,
+    this.splits,
+    this.tripTimeline,
   });
 
   /// Parses naive UTC ISO strings as UTC or timezone-aware strings to local time.
@@ -1104,6 +1221,15 @@ class StudentBusTransit {
             busMap['speed'],
         0.0,
       ),
+      tripTimeSec: _nullableDouble(json['trip_time_sec'] ?? json['trip_time'] ?? tripMap['trip_time_sec']),
+      elapsedSec: _nullableDouble(json['elapsed_sec'] ?? json['elapsed'] ?? tripMap['elapsed_sec']),
+      distanceKm: _nullableDouble(json['distance_km'] ?? json['distance'] ?? tripMap['distance_km']),
+      avgSpeedKph: _nullableDouble(json['avg_speed_kph'] ?? json['avg_speed'] ?? tripMap['avg_speed_kph']),
+      maxSpeedKph: _nullableDouble(json['max_speed_kph'] ?? json['max_speed'] ?? tripMap['max_speed_kph']),
+      haltedTimeSec: _nullableDouble(json['halted_time_sec'] ?? json['halted_time'] ?? tripMap['halted_time_sec']),
+      stopsCount: _nullableInt(json['stops_count'] ?? json['stops'] ?? tripMap['stops_count']),
+      splits: _nullableList(json['splits'] ?? tripMap['splits'], TripSplit.fromJson),
+      tripTimeline: _nullableList(json['trip_timeline'] ?? json['timeline'] ?? tripMap['trip_timeline'], TripTimelineEvent.fromJson),
       progressFraction:
           dbl(json['progress_fraction'] ?? tripMap['progress_fraction'], 0.0),
       stops: stops,
@@ -1334,6 +1460,15 @@ class StudentBusTransit {
     DateTime? lastFixReceivedAt,
     int? updateIntervalMs,
     bool? hasExplicitBoardedAt,
+    double? tripTimeSec,
+    double? elapsedSec,
+    double? distanceKm,
+    double? avgSpeedKph,
+    double? maxSpeedKph,
+    double? haltedTimeSec,
+    int? stopsCount,
+    List<TripSplit>? splits,
+    List<TripTimelineEvent>? tripTimeline,
   }) {
     return StudentBusTransit(
       childId: childId,
@@ -1377,6 +1512,15 @@ class StudentBusTransit {
       lastFixReceivedAt: lastFixReceivedAt ?? this.lastFixReceivedAt,
       updateIntervalMs: updateIntervalMs ?? this.updateIntervalMs,
       hasExplicitBoardedAt: hasExplicitBoardedAt ?? this.hasExplicitBoardedAt,
+      tripTimeSec: tripTimeSec ?? this.tripTimeSec,
+      elapsedSec: elapsedSec ?? this.elapsedSec,
+      distanceKm: distanceKm ?? this.distanceKm,
+      avgSpeedKph: avgSpeedKph ?? this.avgSpeedKph,
+      maxSpeedKph: maxSpeedKph ?? this.maxSpeedKph,
+      haltedTimeSec: haltedTimeSec ?? this.haltedTimeSec,
+      stopsCount: stopsCount ?? this.stopsCount,
+      splits: splits ?? this.splits,
+      tripTimeline: tripTimeline ?? this.tripTimeline,
     );
   }
 

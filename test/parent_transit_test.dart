@@ -108,6 +108,30 @@ void main() {
       expect(transit.hasValidGps, isTrue);
     });
 
+    test('StudentBusTransit.fromJson parses old payload with no trip-stats keys as null', () {
+      final transit = StudentBusTransit.fromJson('child_1', {
+        'trip_id': 'trip_old',
+        'stage': 'boarded',
+        'bus_number': 'Bus 09',
+        'card_uid': 'A1B2C3D4',
+        'pickup_location': 'Jubilee Hills Checkpost',
+        'pickup_lat': 17.4285,
+        'pickup_lng': 78.4126,
+        'current_lat': 17.4310,
+        'current_lng': 78.4190,
+        'speed_kph': 34.5,
+      });
+      expect(transit.tripTimeSec, isNull);
+      expect(transit.elapsedSec, isNull);
+      expect(transit.distanceKm, isNull);
+      expect(transit.avgSpeedKph, isNull);
+      expect(transit.maxSpeedKph, isNull);
+      expect(transit.haltedTimeSec, isNull);
+      expect(transit.stopsCount, isNull);
+      expect(transit.splits, isNull);
+      expect(transit.tripTimeline, isNull);
+    });
+
     test(
         'WebSocket incremental GPS updates preserve metadata and emit notifications',
         () {

@@ -945,5 +945,106 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();
     });
+
+    test(
+        'Re-board seq reset: (a) new run_id resets seq=1 on same trip_id, (b) lower seq in same run_id is ignored, (c) snapshot after re-board applies',
+        () {
+      final controller = ParentController();
+      addTearDown(controller.dispose);
+
+      // 1. Initial IN boarding + run-1 up to seq 417
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': '1',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'lat': 15.4650,
+        'lng': 78.4530,
+      }));
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': '1',
+        'run_id': 'run-1',
+        'seq': 417,
+        'lat': 15.4660,
+        'lng': 78.4540,
+        'speed_kph': 20.0,
+      }));
+      expect(controller.childTransit('child_1')!.lastSeq, 417);
+      expect(controller.childTransit('child_1')!.runId, 'run-1');
+
+      // (b) Same run_id with lower seq is ignored
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': '1',
+        'run_id': 'run-1',
+        'seq': 400,
+        'lat': 15.1111,
+        'lng': 78.1111,
+        'speed_kph': 5.0,
+      }));
+      expect(controller.childTransit('child_1')!.lastSeq, 417);
+      expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4660, 1e-6));
+
+      // (a) Same trip_id, new run_id restarting at seq=1 IS applied
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': '1',
+        'run_id': 'run-2',
+        'seq': 1,
+        'lat': 15.4670,
+        'lng': 78.4550,
+        'speed_kph': 24.0,
+      }));
+      expect(controller.childTransit('child_1')!.lastSeq, 1);
+      expect(controller.childTransit('child_1')!.runId, 'run-2');
+      expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4670, 1e-6));
+
+      // Push run-2 forward to seq=50, then confirm OUT arrival -> resets seq tracking
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': '1',
+        'run_id': 'run-2',
+        'seq': 50,
+        'lat': 15.4680,
+        'lng': 78.4560,
+        'speed_kph': 12.0,
+      }));
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': '1',
+        'stage': 'alighted',
+        'direction': 'OUT',
+        'is_on_bus': false,
+        'reached_at': '2026-12-14T05:34:45Z',
+      }));
+      expect(controller.childTransit('child_1')!.isConfirmedArrival, isTrue);
+
+      // (c) Re-board IN on same trip_id + reconnect snapshot (even with seq=2 < old 50, no run_id) is NOT blocked
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': '1',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'seq': 2,
+        'lat': 15.4690,
+        'lng': 78.4570,
+        'speed_kph': 8.0,
+        'boarded_at': '2026-12-14T05:35:21Z',
+      }));
+      expect(controller.childTransit('child_1')!.isOnBus, isTrue);
+      expect(controller.childTransit('child_1')!.isConfirmedArrival, isFalse);
+      expect(controller.childTransit('child_1')!.lastSeq, 2);
+      expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4690, 1e-6));
+    });
   });
 }

@@ -721,6 +721,7 @@ class StudentBusTransit {
   final bool isMoving;
   final List<Map<String, dynamic>> recentEvents;
   final int? lastSeq;
+  final String? runId;
   final double? heading;
   final bool busOnline;
   final DateTime? busLastSeenAt;
@@ -763,6 +764,7 @@ class StudentBusTransit {
     this.isMoving = false,
     this.recentEvents = const [],
     this.lastSeq,
+    this.runId,
     this.heading,
     this.busOnline = true,
     this.busLastSeenAt,
@@ -1024,6 +1026,9 @@ class StudentBusTransit {
     final parsedSeq = rawSeq is num
         ? rawSeq.toInt()
         : (rawSeq == null ? null : int.tryParse('$rawSeq'));
+    final rawRunId = (json['run_id'] ?? locMap['run_id'])?.toString().trim();
+    final parsedRunId =
+        (rawRunId != null && rawRunId.isNotEmpty) ? rawRunId : null;
     final parsedHeading = optDbl(json['heading'] ?? locMap['heading']);
     final parsedBusLastSeenAt = parseServerDateTime(
       json['bus_last_seen_at'] ?? json['last_seen_at'],
@@ -1132,6 +1137,7 @@ class StudentBusTransit {
               2.0,
       recentEvents: recentEvents,
       lastSeq: parsedSeq,
+      runId: parsedRunId,
       heading: parsedHeading,
       busOnline: parsedBusOnline,
       busLastSeenAt: parsedBusLastSeenAt,
@@ -1321,6 +1327,7 @@ class StudentBusTransit {
     bool? isMoving,
     List<Map<String, dynamic>>? recentEvents,
     int? lastSeq,
+    String? runId,
     double? heading,
     bool? busOnline,
     DateTime? busLastSeenAt,
@@ -1363,6 +1370,7 @@ class StudentBusTransit {
       isMoving: isMoving ?? this.isMoving,
       recentEvents: recentEvents ?? this.recentEvents,
       lastSeq: lastSeq ?? this.lastSeq,
+      runId: runId ?? this.runId,
       heading: heading ?? this.heading,
       busOnline: busOnline ?? this.busOnline,
       busLastSeenAt: busLastSeenAt ?? this.busLastSeenAt,
@@ -1411,9 +1419,13 @@ class StudentBusTransit {
         ? currentLng
         : previous.currentLng;
 
+    final isNewBoardingOnSameTrip =
+        previous.isConfirmedArrival && isOnBus && !isConfirmedArrival;
     final mergedRoute = serverRoutePoints.isNotEmpty
         ? List<List<double>>.from(serverRoutePoints)
-        : List<List<double>>.from(previous.serverRoutePoints);
+        : (isNewBoardingOnSameTrip
+            ? <List<double>>[]
+            : List<List<double>>.from(previous.serverRoutePoints));
     if (serverRoutePoints.isEmpty &&
         (mergedCurrentLat.abs() > 0.0001 || mergedCurrentLng.abs() > 0.0001)) {
       final hasLast = mergedRoute.isNotEmpty;
@@ -1477,12 +1489,16 @@ class StudentBusTransit {
       pickupLng: pickupLng ?? previous.pickupLng,
       tripId: (tripId?.isNotEmpty == true) ? tripId : previous.tripId,
       serverRoutePoints: mergedRoute,
-      reachedAt: reachedAt ?? previous.reachedAt,
-      deboardedAt: deboardedAt ?? previous.deboardedAt,
+      reachedAt:
+          isNewBoardingOnSameTrip ? null : (reachedAt ?? previous.reachedAt),
+      deboardedAt: isNewBoardingOnSameTrip
+          ? null
+          : (deboardedAt ?? previous.deboardedAt),
       isServerStream: isServerStream,
       isMoving: isMoving,
       recentEvents: recentEvents.isNotEmpty ? recentEvents : previous.recentEvents,
       lastSeq: lastSeq ?? previous.lastSeq,
+      runId: (runId?.isNotEmpty == true) ? runId : previous.runId,
       heading: heading ?? previous.heading,
       busOnline: busOnline,
       busLastSeenAt: busLastSeenAt ?? previous.busLastSeenAt,

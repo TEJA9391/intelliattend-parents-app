@@ -1187,8 +1187,10 @@ class ParentController extends ChangeNotifier {
   final Map<String, int> _unconfirmedOffBusCounts = {};
   final Map<String, DateTime> _lastLivePositionFixAt = {};
   final Map<String, String> _lastLocationTripId = {};
+  final Map<String, String> _lastLocationRunId = {};
   final Map<String, int> _lastLocationSeq = {};
   final Map<String, DateTime> _lastLocationWallAt = {};
+  final Set<String> _reboardResetPending = {};
   final Map<String, bool> _busOnlineState = {};
   final Map<String, DateTime> _busLastSeenState = {};
   bool _disposed = false;
@@ -1293,6 +1295,12 @@ class ParentController extends ChangeNotifier {
     }
   }
 
+  void _resetLocationSeqTracking(String childId) {
+    _lastLocationSeq.remove(childId);
+    _lastLocationRunId.remove(childId);
+    _lastLocationWallAt.remove(childId);
+  }
+
   void _applyLiveTransitUpdate(
     String childId,
     StudentBusTransit incoming, {
@@ -1313,24 +1321,63 @@ class ParentController extends ChangeNotifier {
         incomingTransit.tripId!.isNotEmpty &&
         _lastLocationTripId[childId] != null &&
         _lastLocationTripId[childId] != incomingTransit.tripId) {
-      _lastLocationSeq.remove(childId);
-      _lastLocationWallAt.remove(childId);
+      _resetLocationSeqTracking(childId);
+      _reboardResetPending.remove(childId);
       _lastLocationTripId[childId] = incomingTransit.tripId!;
     } else if (incomingTransit.tripId != null &&
         incomingTransit.tripId!.isNotEmpty) {
       _lastLocationTripId[childId] = incomingTransit.tripId!;
     }
 
-    // Never allow /transit polls or stale snapshots to overwrite newer WS coordinates.
+    // Reset seq tracking on confirmed arrival (OUT) and on a new IN after OUT.
+    final isNewInAfterOut = incomingTransit.isOnBus &&
+        !incomingTransit.isConfirmedArrival &&
+        (_reboardResetPending.remove(childId) ||
+            (previous != null &&
+                (!previous.isOnBus || previous.isConfirmedArrival)) ||
+            (incomingTransit.stage == TransitStage.boarded &&
+                previous != null &&
+                incomingTransit.hasExplicitBoardedAt &&
+                incomingTransit.boardedAt
+                    .isAfter(previous.boardedAt.add(const Duration(seconds: 1)))));
+    if (incomingTransit.isConfirmedArrival) {
+      _resetLocationSeqTracking(childId);
+      _reboardResetPending.add(childId);
+    } else if (isNewInAfterOut) {
+      _resetLocationSeqTracking(childId);
+    }
+
+    final incomingRunId = incomingTransit.runId;
+    final prevRunId = _lastLocationRunId[childId] ?? previous?.runId;
+    final runChanged = incomingRunId != null &&
+        incomingRunId.isNotEmpty &&
+        prevRunId != null &&
+        prevRunId.isNotEmpty &&
+        incomingRunId != prevRunId;
+    if (runChanged) {
+      _lastLocationSeq.remove(childId);
+      _lastLocationWallAt.remove(childId);
+    }
+    if (incomingRunId != null && incomingRunId.isNotEmpty) {
+      _lastLocationRunId[childId] = incomingRunId;
+    }
+
+    // Never allow /transit polls or stale snapshots to overwrite newer WS coordinates
+    // within the same trip_id and run_id.
     final knownSeq = _lastLocationSeq[childId];
     final sameTripAsPrevious = previous == null ||
         incomingTransit.tripId == null ||
         previous.tripId == null ||
         incomingTransit.tripId == previous.tripId;
+    final sameRunAsKnown = incomingRunId == null ||
+        prevRunId == null ||
+        incomingRunId == prevRunId;
     if (previous != null &&
         previous.isServerStream &&
         previous.isOnBus &&
         sameTripAsPrevious &&
+        sameRunAsKnown &&
+        !isNewInAfterOut &&
         !incomingTransit.isConfirmedArrival &&
         incomingTransit.lastSeq != null &&
         knownSeq != null &&
@@ -1342,10 +1389,12 @@ class ParentController extends ChangeNotifier {
         isMoving: previous.isMoving,
         heading: previous.heading,
         lastSeq: previous.lastSeq,
+        runId: previous.runId,
         lastFixReceivedAt: previous.lastFixReceivedAt,
         updateIntervalMs: previous.updateIntervalMs,
       );
-    } else if (incomingTransit.lastSeq != null &&
+    } else if (!incomingTransit.isConfirmedArrival &&
+        incomingTransit.lastSeq != null &&
         (knownSeq == null || incomingTransit.lastSeq! > knownSeq)) {
       _lastLocationSeq[childId] = incomingTransit.lastSeq!;
     }
@@ -2119,12 +2168,32 @@ class ParentController extends ChangeNotifier {
         prevTripId != null &&
         prevTripId.isNotEmpty &&
         incomingTripId != prevTripId) {
-      _lastLocationSeq.remove(targetChildId);
-      _lastLocationWallAt.remove(targetChildId);
+      _resetLocationSeqTracking(targetChildId);
+      _reboardResetPending.remove(targetChildId);
     }
     if (incomingTripId != null && incomingTripId.isNotEmpty) {
       _lastLocationTripId[targetChildId] = incomingTripId;
     }
+
+    final rawRunId = (rawPayload['run_id'] ?? data['run_id'])?.toString().trim();
+    final incomingRunId =
+        (rawRunId != null && rawRunId.isNotEmpty) ? rawRunId : null;
+    final prevRunId = _lastLocationRunId[targetChildId] ?? previous?.runId;
+    if (incomingRunId != null &&
+        prevRunId != null &&
+        prevRunId.isNotEmpty &&
+        incomingRunId != prevRunId) {
+      _lastLocationSeq.remove(targetChildId);
+      _lastLocationWallAt.remove(targetChildId);
+    }
+    if (incomingRunId != null) {
+      _lastLocationRunId[targetChildId] = incomingRunId;
+    }
+
+    final sameRun = incomingRunId == null ||
+        prevRunId == null ||
+        prevRunId.isEmpty ||
+        incomingRunId == prevRunId;
 
     final rawSeq = rawPayload['seq'] ?? data['seq'];
     final seq = rawSeq is num
@@ -2132,11 +2201,11 @@ class ParentController extends ChangeNotifier {
         : (rawSeq == null ? null : int.tryParse('$rawSeq'));
     if (seq != null) {
       final prevSeq = _lastLocationSeq[targetChildId];
-      if (prevSeq != null && seq <= prevSeq) {
+      if (sameRun && prevSeq != null && seq <= prevSeq) {
         if (kDebugMode) {
           debugPrint(
             '[ParentWS] Ignored stale/duplicate bus_location_update '
-            'trip=${incomingTripId ?? prevTripId ?? ''} seq=$seq <= $prevSeq',
+            'trip=${incomingTripId ?? prevTripId ?? ''} run=${incomingRunId ?? prevRunId ?? ''} seq=$seq <= $prevSeq',
           );
         }
         return;
@@ -2258,8 +2327,10 @@ class ParentController extends ChangeNotifier {
     _unconfirmedOffBusCounts.clear();
     _lastLivePositionFixAt.clear();
     _lastLocationTripId.clear();
+    _lastLocationRunId.clear();
     _lastLocationSeq.clear();
     _lastLocationWallAt.clear();
+    _reboardResetPending.clear();
     _busOnlineState.clear();
     _busLastSeenState.clear();
     super.dispose();

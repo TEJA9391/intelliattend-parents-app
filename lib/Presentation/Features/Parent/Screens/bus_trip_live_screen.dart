@@ -151,15 +151,42 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
 
     return Scaffold(
       backgroundColor: bg,
-      // Fixed map header (top ~45%): stays put while the cards scroll.
-      // Pull down continuously at the top -> old full-screen map.
-      body: Column(
-        children: [
-          SizedBox(
-            height: MediaQuery.of(context).size.height * 0.45,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
+      // Collapsible map header: scroll up shrinks it away, scroll down
+      // brings it back. Continuous pull down at the top -> old fullscreen.
+      body: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification is OverscrollNotification &&
+              notification.overscroll < 0) {
+            _pullAccum += -notification.overscroll;
+            if (_pullAccum > _pullThreshold && !_openingFullscreen) {
+              _openingFullscreen = true;
+              _pullAccum = 0;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                _openLegacyFullscreen(transit);
+                _openingFullscreen = false;
+              });
+            }
+            return true;
+          }
+          if (notification is ScrollUpdateNotification &&
+              (notification.scrollDelta ?? 0) > 0) {
+            _pullAccum = 0;
+          }
+          return false;
+        },
+        child: CustomScrollView(
+          slivers: [
+            SliverAppBar(
+              expandedHeight: MediaQuery.of(context).size.height * 0.45,
+              pinned: false,
+              floating: false,
+              backgroundColor: bg,
+              automaticallyImplyLeading: false,
+              flexibleSpace: FlexibleSpaceBar(
+                background: Stack(
+                  fit: StackFit.expand,
+                  children: [
                   DarkBusMap(
                     transit: transit,
                     isDark: true,
@@ -301,73 +328,12 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                       ],
                     ),
                   ),
-              ],
+                  ],
+                ),
+              ),
             ),
-          ),
-          Expanded(
-            // Scroll-linked header + pull-down-to-full-screen (see handler).
-            child: NotificationListener<ScrollNotification>(
-              onNotification: (notification) {
-                // No shrink/grow: header stays fixed. A continuous pull
-                // down at the top (accumulated overscroll past threshold)
-                // opens the old full-screen map.
-                if (notification is OverscrollNotification &&
-                    notification.overscroll < 0) {
-                  _pullAccum += -notification.overscroll;
-                  if (_pullAccum > _pullThreshold && !_openingFullscreen) {
-                    _openingFullscreen = true;
-                    _pullAccum = 0;
-                    WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (!mounted) return;
-                      _openLegacyFullscreen(transit);
-                      _openingFullscreen = false;
-                    });
-                  }
-                  return true;
-                }
-                if (notification is ScrollUpdateNotification &&
-                    (notification.scrollDelta ?? 0) > 0) {
-                  _pullAccum = 0;
-                }
-                return false;
-              },
-              child: ListView(
-                physics: const BouncingScrollPhysics(),
-                children: [
-                  Center(
-                    child: GestureDetector(
-                      onTap: () => _openLegacyFullscreen(transit),
-                        child: Container(
-                          margin: const EdgeInsets.only(top: 10),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? Colors.white.withValues(alpha: 0.07)
-                                : Colors.black.withValues(alpha: 0.04),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                                color: isDark
-                                    ? Colors.white.withValues(alpha: 0.12)
-                                    : Colors.black.withValues(alpha: 0.10)),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.open_in_full_rounded,
-                                  size: 13, color: headerMuted),
-                              const SizedBox(width: 6),
-                              Text('Pull down for full map',
-                                  style: TextStyle(
-                                      fontSize: 11.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: headerMuted)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                Padding(
+            SliverToBoxAdapter(
+              child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -398,13 +364,11 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                       ),
                     ),
                 ],
-                ),
               ),
-              ],
-            ),
             ),
           ),
-        ],
+          ],
+        ),
       ),
     );
   }

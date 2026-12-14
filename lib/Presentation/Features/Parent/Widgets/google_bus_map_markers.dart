@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -312,6 +313,95 @@ class GoogleSpeedometerBadge extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Google Maps-style live data freshness pill with a 1-second UI ticker so
+/// "Live" -> "Updated Xs ago" -> "Last seen <time>" updates smoothly between frames.
+class BusFreshnessBadge extends StatefulWidget {
+  final DateTime? lastFixAt;
+  final DateTime? lastSeenAt;
+  final bool busOnline;
+  final bool isDark;
+  final bool compact;
+  final DateTime Function()? clock;
+
+  const BusFreshnessBadge({
+    super.key,
+    required this.lastFixAt,
+    this.lastSeenAt,
+    this.busOnline = true,
+    this.isDark = false,
+    this.compact = false,
+    this.clock,
+  });
+
+  @override
+  State<BusFreshnessBadge> createState() => _BusFreshnessBadgeState();
+}
+
+class _BusFreshnessBadgeState extends State<BusFreshnessBadge> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = (widget.clock ?? DateTime.now)();
+    final res = StudentBusTransit.formatFreshnessLabel(
+      lastFixAt: widget.lastFixAt,
+      lastSeenAt: widget.lastSeenAt,
+      busOnline: widget.busOnline,
+      now: now,
+    );
+    final isLive = res.label == 'Live' && !res.isMuted;
+    final fg = res.isMuted
+        ? (widget.isDark ? Colors.white54 : const Color(0xFF64748B))
+        : (isLive
+            ? (widget.isDark
+                ? const Color(0xFF34D399)
+                : const Color(0xFF059669))
+            : (widget.isDark
+                ? const Color(0xFFFBBF24)
+                : const Color(0xFFD97706)));
+    final bg = res.isMuted
+        ? (widget.isDark
+            ? const Color(0xFF1E293B).withValues(alpha: 0.9)
+            : const Color(0xFFF1F5F9))
+        : fg.withValues(alpha: 0.14);
+
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: widget.compact ? 6 : 8,
+        vertical: widget.compact ? 2 : 3,
+      ),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Text(
+        res.label,
+        style: GoogleFonts.inter(
+          fontSize: widget.compact ? 9.5 : 10.5,
+          fontWeight: FontWeight.w700,
+          color: fg,
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
     );
   }

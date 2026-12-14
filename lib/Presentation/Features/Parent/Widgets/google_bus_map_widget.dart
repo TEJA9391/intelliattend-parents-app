@@ -89,17 +89,25 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
       _currentTileProvider = widget.tileProvider;
     }
     if (widget.transit.hasValidGps) {
+      if (widget.transit.heading != null) {
+        _bearingDegrees = ((widget.transit.heading! % 360) + 360) % 360;
+      }
       final oldLoc = _currentAnimatedBusLoc() ?? _getBusLocation();
       final newLoc = _getBusLocation();
-      final moved = (oldLoc.latitude - newLoc.latitude).abs() > 0.00001 ||
-          (oldLoc.longitude - newLoc.longitude).abs() > 0.00001 ||
+      final moved = approxDegreeDistance(oldLoc, newLoc) > 0.00001 ||
           (!oldWidget.transit.hasValidGps && widget.transit.hasValidGps);
       if (moved) {
-        if (approxDegreeDistance(oldLoc, newLoc) > 0.000015) {
+        if (widget.transit.heading == null &&
+            oldWidget.transit.hasValidGps &&
+            widget.transit.isVehicleMoving &&
+            approxDegreeDistance(oldLoc, newLoc) > 0.00001) {
           _bearingDegrees = computeBearingDegrees(oldLoc, newLoc);
         }
         _animFromLoc = oldLoc;
         _animToLoc = newLoc;
+        _moveController.duration = Duration(
+          milliseconds: widget.transit.updateIntervalMs.clamp(900, 3000),
+        );
         _moveController.forward(from: 0);
         if (widget.autoFollow) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -232,6 +240,8 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
                       startLoc,
                       animatedBusLoc,
                       targetBus: busLoc,
+                      tripId: widget.transit.tripId,
+                      isMoving: widget.transit.isVehicleMoving,
                       onUpdated: () {
                         if (mounted) setState(() {});
                       },

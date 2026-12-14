@@ -40,6 +40,8 @@ enum WsEventType {
   // ── Parent Transit, Gate & Alert events ────────────────────
   parentConnected,
   busTransitUpdate,
+  busLocationUpdate,
+  busLinkStatus,
   gateScanAlert,
   attendanceAlert,
   leaveStatusUpdated,
@@ -165,10 +167,13 @@ class WebSocketEvent {
       case 'parent_connected':
         return WsEventType.parentConnected;
       case 'bus_transit_update':
+        return WsEventType.busTransitUpdate;
       case 'bus_location_update':
       case 'bus_position_update':
       case 'bus_gps_update':
-        return WsEventType.busTransitUpdate;
+        return WsEventType.busLocationUpdate;
+      case 'bus_link_status':
+        return WsEventType.busLinkStatus;
       case 'gate_scan_alert':
         return WsEventType.gateScanAlert;
       case 'attendance_alert':

@@ -876,6 +876,8 @@ class DashboardController with ChangeNotifier, WidgetsBindingObserver {
       case WsEventType.conversationSync:
       case WsEventType.parentConnected:
       case WsEventType.busTransitUpdate:
+      case WsEventType.busLocationUpdate:
+      case WsEventType.busLinkStatus:
       case WsEventType.gateScanAlert:
       case WsEventType.attendanceAlert:
       case WsEventType.leaveStatusUpdated:

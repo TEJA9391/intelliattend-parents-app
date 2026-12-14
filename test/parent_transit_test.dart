@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:intelli_attend_faculty/Core/Models/websocket_event.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Parent/Controllers/parent_controller.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Parent/Models/parent_models.dart';
+import 'package:intelli_attend_faculty/Presentation/Features/Parent/Widgets/bus_trip_history_sheet.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Parent/Widgets/fullscreen_bus_map_view.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Parent/Widgets/google_bus_map_markers.dart';
 import 'package:intelli_attend_faculty/Services/road_route_service.dart';
@@ -153,7 +154,7 @@ void main() {
         'lng': 78.3960,
         'speed_kph': 41.0,
       });
-      expect(gpsEvent.type, equals(WsEventType.busTransitUpdate));
+      expect(gpsEvent.type, equals(WsEventType.busLocationUpdate));
       controller.handleWsEventForTest(gpsEvent);
 
       final moved = controller.childTransit('child_1')!;
@@ -651,6 +652,298 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(requests, equals(1));
+    });
+  });
+
+  group('Step 3 Live WS Location, Link Status & Freshness Tests', () {
+    test('Ignores stale and duplicate seq frames; resets seq on new trip_id',
+        () {
+      var fakeNow = DateTime.utc(2026, 12, 14, 5, 0, 0);
+      final controller = ParentController(clock: () => fakeNow);
+      addTearDown(controller.dispose);
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': '10',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'pickup_lat': 15.4650,
+        'pickup_lng': 78.4530,
+        'lat': 15.4650,
+        'lng': 78.4530,
+      }));
+
+      // seq 5 arrives
+      fakeNow = fakeNow.add(const Duration(seconds: 2));
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': '10',
+        'seq': 5,
+        'lat': 15.4660,
+        'lng': 78.4540,
+        'speed_kph': 22.0,
+        'heading': 45.0,
+      }));
+      expect(controller.childTransit('child_1')!.lastSeq, 5);
+      expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4660, 1e-6));
+
+      // Duplicate seq 5 -> ignored
+      fakeNow = fakeNow.add(const Duration(seconds: 2));
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': '10',
+        'seq': 5,
+        'lat': 15.9999,
+        'lng': 78.9999,
+        'speed_kph': 99.0,
+      }));
+      expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4660, 1e-6));
+      expect(controller.childTransit('child_1')!.currentSpeed, 22.0);
+
+      // Out-of-order stale seq 3 -> ignored
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': '10',
+        'seq': 3,
+        'lat': 15.1111,
+        'lng': 78.1111,
+        'speed_kph': 5.0,
+      }));
+      expect(controller.childTransit('child_1')!.lastSeq, 5);
+      expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4660, 1e-6));
+
+      // Older /transit snapshot seq 4 -> must not overwrite seq 5 coordinates
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': '10',
+        'stage': 'boarded',
+        'is_on_bus': true,
+        'seq': 4,
+        'lat': 15.2222,
+        'lng': 78.2222,
+        'speed_kph': 10.0,
+      }));
+      expect(controller.childTransit('child_1')!.lastSeq, 5);
+      expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4660, 1e-6));
+
+      // New trip_id '11' -> resets seq counter so seq 1 is accepted
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': '11',
+        'seq': 1,
+        'lat': 15.4700,
+        'lng': 78.4600,
+        'speed_kph': 14.0,
+      }));
+      expect(controller.childTransit('child_1')!.tripId, '11');
+      expect(controller.childTransit('child_1')!.lastSeq, 1);
+      expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4700, 1e-6));
+    });
+
+    testWidgets(
+        'bus_link_status offline updates status without exiting FullscreenOnlyMapView',
+        (tester) async {
+      final controller = ParentController();
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_link',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
+
+      final child = controller.children.firstWhere((c) => c.id == 'child_1');
+      final navigatorKey = GlobalKey<NavigatorState>();
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ParentController>.value(
+          value: controller,
+          child: MaterialApp(
+            navigatorKey: navigatorKey,
+            home: Builder(
+              builder: (ctx) => Scaffold(
+                body: Center(
+                  child: ElevatedButton(
+                    onPressed: () {
+                      Navigator.of(ctx).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => FullscreenOnlyMapView(
+                            child: child,
+                            initialTransit: controller.childTransit('child_1')!,
+                            onDeboardTap: () {},
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('Open'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(FullscreenOnlyMapView), findsOneWidget);
+
+      // Dispatch bus_link_status online=false -> updates metadata, keeps isOnBus=true, stays on map.
+      final linkEvt = WebSocketEvent.fromJson({
+        'type': 'bus_link_status',
+        'child_id': 'child_1',
+        'trip_id': 'trip_link',
+        'online': false,
+        'last_seen_at': '2026-12-14T05:10:00+00:00',
+      });
+      expect(linkEvt.type, WsEventType.busLinkStatus);
+      controller.handleWsEventForTest(linkEvt);
+
+      await tester.pump(const Duration(seconds: 6));
+      expect(controller.isChildIdOnBus('child_1'), isTrue);
+      expect(controller.childTransit('child_1')!.busOnline, isFalse);
+      expect(controller.childTransit('child_1')!.busLastSeenAt, isNotNull);
+      expect(find.byType(FullscreenOnlyMapView), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+    });
+
+    test('Freshness label thresholds: <=10s Live, 11..60s Updated Xs ago, >60s Last seen',
+        () {
+      final t0 = DateTime(2026, 12, 14, 10, 30, 0);
+
+      final live0 = StudentBusTransit.formatFreshnessLabel(
+        lastFixAt: t0,
+        now: t0,
+      );
+      expect(live0.label, 'Live');
+      expect(live0.isMuted, isFalse);
+
+      final live10 = StudentBusTransit.formatFreshnessLabel(
+        lastFixAt: t0,
+        now: t0.add(const Duration(seconds: 10)),
+      );
+      expect(live10.label, 'Live');
+      expect(live10.isMuted, isFalse);
+
+      final updated11 = StudentBusTransit.formatFreshnessLabel(
+        lastFixAt: t0,
+        now: t0.add(const Duration(seconds: 11)),
+      );
+      expect(updated11.label, 'Updated 11s ago');
+      expect(updated11.isMuted, isFalse);
+
+      final updated60 = StudentBusTransit.formatFreshnessLabel(
+        lastFixAt: t0,
+        now: t0.add(const Duration(seconds: 60)),
+      );
+      expect(updated60.label, 'Updated 60s ago');
+      expect(updated60.isMuted, isFalse);
+
+      final stale61 = StudentBusTransit.formatFreshnessLabel(
+        lastFixAt: t0,
+        now: t0.add(const Duration(seconds: 61)),
+      );
+      expect(stale61.label, startsWith('Last seen '));
+      expect(stale61.isMuted, isTrue);
+    });
+
+    test('/transit poll cadence switches between 12s disconnected and 60s connected',
+        () {
+      var wsConnected = false;
+      final controller = ParentController(
+        isWsConnectedOverride: () => wsConnected,
+      );
+      addTearDown(controller.dispose);
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_poll',
+        'stage': 'boarded',
+        'is_on_bus': true,
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
+      expect(controller.activeTransitPollIntervalForTest,
+          const Duration(seconds: 12));
+
+      wsConnected = true;
+      controller.handleWsConnectionStateForTest(WsConnectionState.connected);
+      expect(controller.activeTransitPollIntervalForTest,
+          const Duration(seconds: 60));
+
+      wsConnected = false;
+      controller.handleWsConnectionStateForTest(WsConnectionState.disconnected);
+      expect(controller.activeTransitPollIntervalForTest,
+          const Duration(seconds: 12));
+    });
+
+    testWidgets('BusTripHistorySheet updates live while open', (tester) async {
+      final controller = ParentController();
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_hist',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'bus_number': 'Bus #14',
+        'pickup_lat': 15.4650,
+        'pickup_lng': 78.4530,
+        'lat': 15.4650,
+        'lng': 78.4530,
+        'speed_kph': 0.0,
+      }));
+      final child = controller.children.firstWhere((c) => c.id == 'child_1');
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ParentController>.value(
+          value: controller,
+          child: MaterialApp(
+            home: Scaffold(
+              body: BusTripHistorySheet(
+                child: child,
+                transit: controller.childTransit('child_1')!,
+                notifications: controller.notifications,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('15.46500, 78.45300'), findsWidgets);
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_location_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_hist',
+        'seq': 2,
+        'lat': 15.4680,
+        'lng': 78.4560,
+        'speed_kph': 28.0,
+      }));
+      await tester.pump();
+
+      expect(find.textContaining('15.46800, 78.45600'), findsOneWidget);
+      expect(find.textContaining('28 km/h'), findsWidgets);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
     });
   });
 }

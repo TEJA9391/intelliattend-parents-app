@@ -282,6 +282,16 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            if (transit.isServerStream && !transit.isReached) ...[
+                              const SizedBox(width: 6),
+                              BusFreshnessBadge(
+                                lastFixAt: transit.lastFixReceivedAt,
+                                lastSeenAt: transit.busLastSeenAt,
+                                busOnline: transit.busOnline,
+                                isDark: isDark,
+                                compact: true,
+                              ),
+                            ],
                           ],
                         ),
                       ),

@@ -69,17 +69,25 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
   void didUpdateWidget(covariant UberStyleBusMap oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!widget.transit.hasValidGps) return;
+    if (widget.transit.heading != null) {
+      _lastMovementBearing = ((widget.transit.heading! % 360) + 360) % 360;
+    }
     final oldLoc = _currentAnimatedBusLoc() ?? _getBusLocation();
     final newLoc = _getBusLocation();
     final moved = approxDegreeDistance(oldLoc, newLoc) > 0.00001 ||
         (!oldWidget.transit.hasValidGps && widget.transit.hasValidGps);
     if (moved) {
-      if (oldWidget.transit.hasValidGps &&
-          approxDegreeDistance(oldLoc, newLoc) > 0.000015) {
+      if (widget.transit.heading == null &&
+          oldWidget.transit.hasValidGps &&
+          widget.transit.isVehicleMoving &&
+          approxDegreeDistance(oldLoc, newLoc) > 0.00001) {
         _lastMovementBearing = computeBearingDegrees(oldLoc, newLoc);
       }
       _animFromLoc = oldLoc;
       _animToLoc = newLoc;
+      _moveController.duration = Duration(
+        milliseconds: widget.transit.updateIntervalMs.clamp(900, 3000),
+      );
       _moveController.forward(from: 0);
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
@@ -95,8 +103,10 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
     if (_animFromLoc == null || _animToLoc == null) return null;
     final t = Curves.easeOutCubic.transform(_moveController.value);
     return LatLng(
-      _animFromLoc!.latitude + (_animToLoc!.latitude - _animFromLoc!.latitude) * t,
-      _animFromLoc!.longitude + (_animToLoc!.longitude - _animFromLoc!.longitude) * t,
+      _animFromLoc!.latitude +
+          (_animToLoc!.latitude - _animFromLoc!.latitude) * t,
+      _animFromLoc!.longitude +
+          (_animToLoc!.longitude - _animFromLoc!.longitude) * t,
     );
   }
 
@@ -118,7 +128,8 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
     if (!widget.transit.hasValidGps) {
       return Container(
         decoration: BoxDecoration(
-          color: widget.isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
+          color:
+              widget.isDark ? const Color(0xFF0F172A) : const Color(0xFFF1F5F9),
           borderRadius: BorderRadius.circular(14.8),
         ),
         child: Center(
@@ -133,9 +144,8 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: widget.isDark
-                      ? Colors.white70
-                      : const Color(0xFF334155),
+                  color:
+                      widget.isDark ? Colors.white70 : const Color(0xFF334155),
                 ),
               ),
             ],
@@ -161,6 +171,8 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
                       pickupPoint,
                       animatedBusLoc,
                       targetBus: busLoc,
+                      tripId: widget.transit.tripId,
+                      isMoving: widget.transit.isVehicleMoving,
                       onUpdated: () {
                         if (mounted) setState(() {});
                       },
@@ -239,10 +251,9 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
                   height: 32,
                   width: 32,
                   decoration: BoxDecoration(
-                    color: (widget.isDark
-                            ? const Color(0xFF18181B)
-                            : Colors.white)
-                        .withValues(alpha: 0.92),
+                    color:
+                        (widget.isDark ? const Color(0xFF18181B) : Colors.white)
+                            .withValues(alpha: 0.92),
                     shape: BoxShape.circle,
                     boxShadow: [
                       BoxShadow(

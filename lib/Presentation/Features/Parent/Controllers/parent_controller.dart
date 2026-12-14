@@ -23,12 +23,20 @@ import '../Models/parent_models.dart';
 
 class ParentController extends ChangeNotifier {
   StreamSubscription<WebSocketEvent>? _wsSubscription;
+  StreamSubscription<WsConnectionState>? _wsConnSubscription;
   StreamSubscription<Map<String, dynamic>>? _fcmSubscription;
   final DateTime Function() _clock;
+  final bool Function()? _isWsConnectedOverride;
 
-  ParentController({DateTime Function()? clock}) : _clock = clock ?? DateTime.now {
+  ParentController({
+    DateTime Function()? clock,
+    bool Function()? isWsConnectedOverride,
+  })  : _clock = clock ?? DateTime.now,
+        _isWsConnectedOverride = isWsConnectedOverride {
     _initMockData();
     _wsSubscription = WebSocketService().events.listen(_handleWsEvent);
+    _wsConnSubscription =
+        WebSocketService().connectionState.listen(_handleWsConnectionState);
     _fcmSubscription = SyncFcmHandler.parentEvents.listen(_handleFcmEvent);
     _bootstrapLocalStorageAndSync();
   }
@@ -1174,9 +1182,15 @@ class ParentController extends ChangeNotifier {
   final Map<String, StudentBusTransit> _childTransits = {};
   Timer? _transitSimulationTimer;
   Timer? _liveTransitPollTimer;
+  Duration? _activePollInterval;
   final Map<String, Timer> _reachedAutoExitTimers = {};
   final Map<String, int> _unconfirmedOffBusCounts = {};
   final Map<String, DateTime> _lastLivePositionFixAt = {};
+  final Map<String, String> _lastLocationTripId = {};
+  final Map<String, int> _lastLocationSeq = {};
+  final Map<String, DateTime> _lastLocationWallAt = {};
+  final Map<String, bool> _busOnlineState = {};
+  final Map<String, DateTime> _busLastSeenState = {};
   bool _disposed = false;
   final Set<String> _notifiedTransitStages = {};
 
@@ -1185,6 +1199,15 @@ class ParentController extends ChangeNotifier {
   bool get isChildOnBus => _childTransits[_activeChildId]?.isOnBus ?? false;
   bool isChildIdOnBus(String childId) =>
       _childTransits[childId]?.isOnBus ?? false;
+  bool get _isWsConnected =>
+      _isWsConnectedOverride?.call() ?? WebSocketService().isConnected;
+
+  @visibleForTesting
+  Duration? get activeTransitPollIntervalForTest => _activePollInterval;
+
+  @visibleForTesting
+  void handleWsConnectionStateForTest(WsConnectionState state) =>
+      _handleWsConnectionState(state);
 
   @visibleForTesting
   void handleWsEventForTest(WebSocketEvent event) => _handleWsEvent(event);
@@ -1234,14 +1257,29 @@ class ParentController extends ChangeNotifier {
     }
   }
 
+  void _handleWsConnectionState(WsConnectionState state) {
+    if (_disposed) return;
+    if (state == WsConnectionState.connected) {
+      unawaited(refreshActiveTransit());
+    }
+    _syncLiveTransitPolling();
+  }
+
   void _syncLiveTransitPolling() {
     if (_disposed) return;
     final hasLiveBus =
         _childTransits.values.any((t) => t.isOnBus && t.isServerStream);
     if (hasLiveBus) {
-      if (_liveTransitPollTimer == null || !_liveTransitPollTimer!.isActive) {
+      final desiredInterval = _isWsConnected
+          ? const Duration(seconds: 60)
+          : const Duration(seconds: 12);
+      if (_liveTransitPollTimer == null ||
+          !_liveTransitPollTimer!.isActive ||
+          _activePollInterval != desiredInterval) {
+        _liveTransitPollTimer?.cancel();
+        _activePollInterval = desiredInterval;
         _liveTransitPollTimer = Timer.periodic(
-          const Duration(seconds: 12),
+          desiredInterval,
           (_) {
             if (_disposed) return;
             unawaited(refreshActiveTransit());
@@ -1251,6 +1289,7 @@ class ParentController extends ChangeNotifier {
     } else {
       _liveTransitPollTimer?.cancel();
       _liveTransitPollTimer = null;
+      _activePollInterval = null;
     }
   }
 
@@ -1266,16 +1305,60 @@ class ParentController extends ChangeNotifier {
     _transitSimulationTimer?.cancel();
     _transitSimulationTimer = null;
 
+    var incomingTransit = incoming;
     final previous = _childTransits[childId];
-    if (incoming.isOnBus) {
+    if (previous != null &&
+        previous.isServerStream &&
+        incomingTransit.tripId != null &&
+        incomingTransit.tripId!.isNotEmpty &&
+        _lastLocationTripId[childId] != null &&
+        _lastLocationTripId[childId] != incomingTransit.tripId) {
+      _lastLocationSeq.remove(childId);
+      _lastLocationWallAt.remove(childId);
+      _lastLocationTripId[childId] = incomingTransit.tripId!;
+    } else if (incomingTransit.tripId != null &&
+        incomingTransit.tripId!.isNotEmpty) {
+      _lastLocationTripId[childId] = incomingTransit.tripId!;
+    }
+
+    // Never allow /transit polls or stale snapshots to overwrite newer WS coordinates.
+    final knownSeq = _lastLocationSeq[childId];
+    final sameTripAsPrevious = previous == null ||
+        incomingTransit.tripId == null ||
+        previous.tripId == null ||
+        incomingTransit.tripId == previous.tripId;
+    if (previous != null &&
+        previous.isServerStream &&
+        previous.isOnBus &&
+        sameTripAsPrevious &&
+        !incomingTransit.isConfirmedArrival &&
+        incomingTransit.lastSeq != null &&
+        knownSeq != null &&
+        incomingTransit.lastSeq! < knownSeq) {
+      incomingTransit = incomingTransit.copyWith(
+        currentLat: previous.currentLat,
+        currentLng: previous.currentLng,
+        currentSpeed: previous.currentSpeed,
+        isMoving: previous.isMoving,
+        heading: previous.heading,
+        lastSeq: previous.lastSeq,
+        lastFixReceivedAt: previous.lastFixReceivedAt,
+        updateIntervalMs: previous.updateIntervalMs,
+      );
+    } else if (incomingTransit.lastSeq != null &&
+        (knownSeq == null || incomingTransit.lastSeq! > knownSeq)) {
+      _lastLocationSeq[childId] = incomingTransit.lastSeq!;
+    }
+
+    if (incomingTransit.isOnBus) {
       _unconfirmedOffBusCounts[childId] = 0;
-      if (incoming.hasValidGps || previous == null || !previous.isOnBus) {
+      if (incomingTransit.hasValidGps || previous == null || !previous.isOnBus) {
         _lastLivePositionFixAt[childId] = _clock();
       }
     } else if (previous != null &&
         previous.isOnBus &&
         previous.isServerStream &&
-        !incoming.isConfirmedArrival) {
+        !incomingTransit.isConfirmedArrival) {
       final streak = (_unconfirmedOffBusCounts[childId] ?? 0) + 1;
       final lastFixAt = _lastLivePositionFixAt[childId] ?? previous.boardedAt;
       final noFixAge = _clock().difference(lastFixAt);
@@ -1286,7 +1369,7 @@ class ParentController extends ChangeNotifier {
           debugPrint(
             '[ParentTransit] Ignored unconfirmed is_on_bus=false during IN trip '
             'for child=$childId (streak=$streak/3, noFixAge=${noFixAge.inSeconds}s, '
-            'stage=${incoming.stage.name}, reachedAt=${incoming.reachedAt})',
+            'stage=${incomingTransit.stage.name}, reachedAt=${incomingTransit.reachedAt})',
           );
         }
         return;
@@ -1299,13 +1382,13 @@ class ParentController extends ChangeNotifier {
       }
       _unconfirmedOffBusCounts.remove(childId);
       _lastLivePositionFixAt.remove(childId);
-    } else if (incoming.isConfirmedArrival) {
+    } else if (incomingTransit.isConfirmedArrival) {
       _unconfirmedOffBusCounts.remove(childId);
       _lastLivePositionFixAt.remove(childId);
     }
     var transit = (previous != null && previous.isServerStream)
-        ? incoming.mergeWithPrevious(previous)
-        : incoming;
+        ? incomingTransit.mergeWithPrevious(previous)
+        : incomingTransit;
     final confirmedEnd = transit.isServerStream
         ? transit.isConfirmedArrival
         : transit.isReached;
@@ -1924,6 +2007,12 @@ class ParentController extends ChangeNotifier {
           rawPayload: rawPayload,
         );
 
+      case WsEventType.busLocationUpdate:
+        _handleBusLocationUpdate(data);
+
+      case WsEventType.busLinkStatus:
+        _handleBusLinkStatus(data);
+
       case WsEventType.gateScanAlert:
         final rawPayload = data['data'] is Map
             ? Map<String, dynamic>.from(data['data'] as Map)
@@ -2006,6 +2095,131 @@ class ParentController extends ChangeNotifier {
     }
   }
 
+  void _handleBusLocationUpdate(Map<String, dynamic> data) {
+    final rawPayload = data['transit'] is Map
+        ? Map<String, dynamic>.from(data['transit'] as Map)
+        : (data['data'] is Map
+            ? Map<String, dynamic>.from(data['data'] as Map)
+            : Map<String, dynamic>.from(data));
+    final targetChildId = (rawPayload['child_id'] ??
+            rawPayload['student_id'] ??
+            data['child_id'] ??
+            data['student_id'] ??
+            _activeChildId)
+        .toString();
+    if (targetChildId.isEmpty) return;
+
+    final previous = _childTransits[targetChildId];
+    final incomingTripId =
+        (rawPayload['trip_id'] ?? data['trip_id'])?.toString();
+    final prevTripId = _lastLocationTripId[targetChildId] ?? previous?.tripId;
+
+    if (incomingTripId != null &&
+        incomingTripId.isNotEmpty &&
+        prevTripId != null &&
+        prevTripId.isNotEmpty &&
+        incomingTripId != prevTripId) {
+      _lastLocationSeq.remove(targetChildId);
+      _lastLocationWallAt.remove(targetChildId);
+    }
+    if (incomingTripId != null && incomingTripId.isNotEmpty) {
+      _lastLocationTripId[targetChildId] = incomingTripId;
+    }
+
+    final rawSeq = rawPayload['seq'] ?? data['seq'];
+    final seq = rawSeq is num
+        ? rawSeq.toInt()
+        : (rawSeq == null ? null : int.tryParse('$rawSeq'));
+    if (seq != null) {
+      final prevSeq = _lastLocationSeq[targetChildId];
+      if (prevSeq != null && seq <= prevSeq) {
+        if (kDebugMode) {
+          debugPrint(
+            '[ParentWS] Ignored stale/duplicate bus_location_update '
+            'trip=${incomingTripId ?? prevTripId ?? ''} seq=$seq <= $prevSeq',
+          );
+        }
+        return;
+      }
+      _lastLocationSeq[targetChildId] = seq;
+    }
+
+    // Ignore trailing location frames if arrival was already confirmed for the same trip.
+    if (previous != null &&
+        previous.isConfirmedArrival &&
+        (incomingTripId == null ||
+            incomingTripId.isEmpty ||
+            previous.tripId == null ||
+            incomingTripId == previous.tripId)) {
+      return;
+    }
+
+    final nowLocal = _clock();
+    final nowUtc = nowLocal.toUtc();
+    final srvTxRaw =
+        rawPayload['server_received_at'] ?? rawPayload['recorded_at_utc'];
+    final srvTx = srvTxRaw != null
+        ? DateTime.tryParse(srvTxRaw.toString())?.toUtc()
+        : null;
+    final lagMs =
+        srvTx != null ? nowUtc.difference(srvTx).inMilliseconds : -1;
+    if (kDebugMode) {
+      debugPrint(
+        '[HOP:PARENT_RECV] trip=${incomingTripId ?? prevTripId ?? ''} seq=$seq lag_ms=$lagMs',
+      );
+    }
+
+    final prevWall = _lastLocationWallAt[targetChildId];
+    _lastLocationWallAt[targetChildId] = nowLocal;
+    final rawIntervalMs =
+        prevWall != null ? nowLocal.difference(prevWall).inMilliseconds : 2000;
+    final clampedIntervalMs = rawIntervalMs.clamp(900, 3000);
+
+    _busOnlineState[targetChildId] = true;
+    _busLastSeenState[targetChildId] = nowLocal;
+
+    final parsed = StudentBusTransit.fromJson(targetChildId, rawPayload);
+    final enriched = parsed.copyWith(
+      isOnBus: true,
+      lastSeq: seq ?? parsed.lastSeq,
+      lastFixReceivedAt: nowLocal,
+      updateIntervalMs: clampedIntervalMs,
+      busOnline: true,
+      busLastSeenAt: nowLocal,
+    );
+
+    _applyLiveTransitUpdate(
+      targetChildId,
+      enriched,
+      emitLocalPush: false,
+      addInboxEntry: false,
+      rawPayload: rawPayload,
+    );
+  }
+
+  void _handleBusLinkStatus(Map<String, dynamic> data) {
+    final targetChildId =
+        (data['child_id'] ?? data['student_id'] ?? _activeChildId).toString();
+    if (targetChildId.isEmpty) return;
+
+    final online = data['online'] == true;
+    final lastSeen =
+        StudentBusTransit.parseServerDateTime(data['last_seen_at']) ?? _clock();
+
+    _busOnlineState[targetChildId] = online;
+    _busLastSeenState[targetChildId] = lastSeen;
+
+    final current = _childTransits[targetChildId];
+    if (current == null) return;
+    _childTransits[targetChildId] = current.copyWith(
+      busOnline: online,
+      busLastSeenAt: lastSeen,
+    );
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   Future<bool> cancelLeaveRequest(String leaveId) async {
     final childId = _activeChildId;
     try {
@@ -2033,6 +2247,7 @@ class ParentController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _wsSubscription?.cancel();
+    _wsConnSubscription?.cancel();
     _fcmSubscription?.cancel();
     _transitSimulationTimer?.cancel();
     _liveTransitPollTimer?.cancel();
@@ -2042,6 +2257,11 @@ class ParentController extends ChangeNotifier {
     _reachedAutoExitTimers.clear();
     _unconfirmedOffBusCounts.clear();
     _lastLivePositionFixAt.clear();
+    _lastLocationTripId.clear();
+    _lastLocationSeq.clear();
+    _lastLocationWallAt.clear();
+    _busOnlineState.clear();
+    _busLastSeenState.clear();
     super.dispose();
   }
 

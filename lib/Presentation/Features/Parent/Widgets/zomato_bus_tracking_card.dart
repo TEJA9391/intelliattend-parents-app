@@ -8,6 +8,7 @@ import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
 import 'uber_style_bus_map.dart';
 import 'fullscreen_bus_map_view.dart';
+import 'google_bus_map_markers.dart';
 
 /// Zomato-style real-time bus tracking card that replaces the Enrolled Student Card
 /// when a student enters the bus and taps their RFID card.
@@ -16,6 +17,7 @@ class ZomatoBusTrackingCard extends StatefulWidget {
   final StudentBusTransit transit;
   final VoidCallback onDeboardTap;
   final VoidCallback? onExpandMap;
+  final VoidCallback? onDoubleTapExitMap;
 
   const ZomatoBusTrackingCard({
     super.key,
@@ -23,6 +25,7 @@ class ZomatoBusTrackingCard extends StatefulWidget {
     required this.transit,
     required this.onDeboardTap,
     this.onExpandMap,
+    this.onDoubleTapExitMap,
   });
 
   @override
@@ -189,7 +192,11 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final transit = widget.transit;
 
-    return Container(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _showFullscreenMap(context),
+      onDoubleTap: widget.onDoubleTapExitMap,
+      child: Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
         color: AppTheme.card(context),
@@ -288,6 +295,16 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                                 ),
                               ),
                             ),
+                            if (transit.isServerStream && !transit.isReached) ...[
+                              const SizedBox(width: 5),
+                              BusFreshnessBadge(
+                                lastFixAt: transit.lastFixReceivedAt,
+                                lastSeenAt: transit.busLastSeenAt,
+                                busOnline: transit.busOnline,
+                                isDark: isDark,
+                                compact: true,
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -693,71 +710,69 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                   ),
                 ),
 
-                const SizedBox(height: 10),
-
-                // Deboard / RFID Exit Trigger (When student taps on device on bus, stops map!)
-                GestureDetector(
-                  onTap: widget.onDeboardTap,
-                  child: Container(
-                    width: double.infinity,
-                    padding: EdgeInsets.symmetric(
-                      vertical: transit.isReached ? 13 : 10,
-                      horizontal: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: transit.isReached ? const Color(0xFF2DD4BF) : AppTheme.card(context),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: transit.isReached ? const Color(0xFF2DD4BF) : AppTheme.border(context),
-                        width: transit.isReached ? 1.5 : 1.0,
+                // Arrival banner only (Exit Live Map View text removed; double-tap exits to Enrolled Student)
+                if (transit.isReached) ...[
+                  const SizedBox(height: 10),
+                  GestureDetector(
+                    onTap: widget.onDeboardTap,
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 13,
+                        horizontal: 12,
                       ),
-                      boxShadow: transit.isReached
-                          ? [
-                              BoxShadow(
-                                color: const Color(0xFF10B981).withValues(alpha: 0.35),
-                                blurRadius: 14,
-                                offset: const Offset(0, 4),
-                              ),
-                            ]
-                          : null,
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          transit.isReached ? Icons.check_circle_rounded : Icons.logout_rounded,
-                          size: transit.isReached ? 18 : 14,
-                          color: transit.isReached ? Colors.white : const Color(0xFF94A3B8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2DD4BF),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: const Color(0xFF2DD4BF),
+                          width: 1.5,
                         ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            transit.isReached
-                                ? 'Arrived at ${transit.destinationTitle} • Auto-exiting...'
-                                : 'Exit Live Map View',
-                            style: TextStyle(
-                              fontSize: transit.isReached ? 12 : 11,
-                              fontWeight: transit.isReached ? FontWeight.bold : FontWeight.w600,
-                              color: transit.isReached ? Colors.white : AppTheme.textSecondary(context),
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.35),
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.arrow_forward_rounded,
-                          size: transit.isReached ? 14 : 12,
-                          color: transit.isReached ? Colors.white : const Color(0xFF94A3B8),
-                        ),
-                      ],
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.check_circle_rounded,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Arrived at ${transit.destinationTitle} • Auto-exiting...',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 14,
+                            color: Colors.white,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
         ],
+      ),
       ),
     );
   }

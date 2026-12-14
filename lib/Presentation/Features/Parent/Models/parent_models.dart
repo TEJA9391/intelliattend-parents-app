@@ -720,6 +720,13 @@ class StudentBusTransit {
   final bool isServerStream;
   final bool isMoving;
   final List<Map<String, dynamic>> recentEvents;
+  final int? lastSeq;
+  final double? heading;
+  final bool busOnline;
+  final DateTime? busLastSeenAt;
+  final DateTime? lastFixReceivedAt;
+  final int updateIntervalMs;
+  final bool hasExplicitBoardedAt;
 
   const StudentBusTransit({
     required this.childId,
@@ -755,7 +762,26 @@ class StudentBusTransit {
     this.isServerStream = false,
     this.isMoving = false,
     this.recentEvents = const [],
+    this.lastSeq,
+    this.heading,
+    this.busOnline = true,
+    this.busLastSeenAt,
+    this.lastFixReceivedAt,
+    this.updateIntervalMs = 2000,
+    this.hasExplicitBoardedAt = true,
   });
+
+  /// Parses naive UTC ISO strings as UTC or timezone-aware strings to local time.
+  static DateTime? parseServerDateTime(dynamic raw) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty) return null;
+    final hasOffset = s.endsWith('Z') ||
+        s.endsWith('z') ||
+        RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(s);
+    final normalized = hasOffset ? s : '${s.replaceFirst(' ', 'T')}Z';
+    return DateTime.tryParse(normalized)?.toLocal() ??
+        DateTime.tryParse(s)?.toLocal();
+  }
 
   factory StudentBusTransit.fromJson(
       String childId, Map<String, dynamic> json) {
@@ -793,17 +819,6 @@ class StudentBusTransit {
         .whereType<Map>()
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
-
-    DateTime? parseServerDateTime(dynamic raw) {
-      final s = (raw ?? '').toString().trim();
-      if (s.isEmpty) return null;
-      final hasOffset = s.endsWith('Z') ||
-          s.endsWith('z') ||
-          RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(s);
-      final normalized = hasOffset ? s : '${s.replaceFirst(' ', 'T')}Z';
-      return DateTime.tryParse(normalized)?.toLocal() ??
-          DateTime.tryParse(s)?.toLocal();
-    }
 
     final rawStops = json['stops'] is List
         ? (json['stops'] as List)
@@ -1002,6 +1017,27 @@ class StudentBusTransit {
                 '')
             .toString();
 
+    final rawBoardedAt =
+        json['boarded_at'] ?? json['detected_at_utc'] ?? tripMap['boarded_at'];
+    final parsedBoardedAt = parseServerDateTime(rawBoardedAt);
+    final rawSeq = json['seq'] ?? locMap['seq'];
+    final parsedSeq = rawSeq is num
+        ? rawSeq.toInt()
+        : (rawSeq == null ? null : int.tryParse('$rawSeq'));
+    final parsedHeading = optDbl(json['heading'] ?? locMap['heading']);
+    final parsedBusLastSeenAt = parseServerDateTime(
+      json['bus_last_seen_at'] ?? json['last_seen_at'],
+    );
+    final parsedFixAt = parseServerDateTime(
+      json['server_received_at'] ??
+          json['recorded_at_utc'] ??
+          locMap['recorded_at'] ??
+          json['bus_last_seen_at'],
+    );
+    final parsedBusOnline = json['bus_online'] is bool
+        ? json['bus_online'] as bool
+        : (json['online'] is bool ? json['online'] as bool : true);
+
     return StudentBusTransit(
       childId: (json['child_id'] ?? json['student_id'] ?? childId).toString(),
       isOnBus: hasActiveTrip,
@@ -1040,12 +1076,8 @@ class StudentBusTransit {
               tripMap['card_uid'] ??
               '')
           .toString(),
-      boardedAt: parseServerDateTime(
-            json['boarded_at'] ??
-                json['detected_at_utc'] ??
-                tripMap['boarded_at'],
-          ) ??
-          DateTime.now(),
+      boardedAt: parsedBoardedAt ?? DateTime.now(),
+      hasExplicitBoardedAt: parsedBoardedAt != null,
       pickupLocation: pickupName,
       destinationCampus:
           (json['destination_campus'] ?? tripMap['destination_campus'] ?? '')
@@ -1099,7 +1131,44 @@ class StudentBusTransit {
               ) >=
               2.0,
       recentEvents: recentEvents,
+      lastSeq: parsedSeq,
+      heading: parsedHeading,
+      busOnline: parsedBusOnline,
+      busLastSeenAt: parsedBusLastSeenAt,
+      lastFixReceivedAt: parsedFixAt,
     );
+  }
+
+  /// Formats Google Maps-style freshness label:
+  /// - <= 10 s: "Live"
+  /// - 11..60 s: "Updated Xs ago"
+  /// - > 60 s: "Last seen <time>" (muted)
+  static ({String label, bool isMuted}) formatFreshnessLabel({
+    required DateTime? lastFixAt,
+    required DateTime now,
+    bool busOnline = true,
+    DateTime? lastSeenAt,
+  }) {
+    final ref = lastFixAt ?? lastSeenAt;
+    if (ref == null) {
+      return (
+        label: busOnline ? 'Live' : 'Last seen —',
+        isMuted: !busOnline,
+      );
+    }
+    final diffSec = now.difference(ref).inSeconds;
+    final ageSec = diffSec < 0 ? 0 : diffSec;
+    if (ageSec <= 10) {
+      return (label: 'Live', isMuted: false);
+    }
+    if (ageSec <= 60) {
+      return (label: 'Updated ${ageSec}s ago', isMuted: !busOnline);
+    }
+    final local = ref.toLocal();
+    final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final min = local.minute.toString().padLeft(2, '0');
+    final suffix = local.hour >= 12 ? 'PM' : 'AM';
+    return (label: 'Last seen $hour12:$min $suffix', isMuted: true);
   }
 
   bool get isReached =>
@@ -1249,7 +1318,15 @@ class StudentBusTransit {
     String? routeName,
     String? rfidCardNumber,
     bool? isServerStream,
+    bool? isMoving,
     List<Map<String, dynamic>>? recentEvents,
+    int? lastSeq,
+    double? heading,
+    bool? busOnline,
+    DateTime? busLastSeenAt,
+    DateTime? lastFixReceivedAt,
+    int? updateIntervalMs,
+    bool? hasExplicitBoardedAt,
   }) {
     return StudentBusTransit(
       childId: childId,
@@ -1283,7 +1360,15 @@ class StudentBusTransit {
       reachedAt: reachedAt ?? this.reachedAt,
       deboardedAt: deboardedAt ?? this.deboardedAt,
       isServerStream: isServerStream ?? this.isServerStream,
+      isMoving: isMoving ?? this.isMoving,
       recentEvents: recentEvents ?? this.recentEvents,
+      lastSeq: lastSeq ?? this.lastSeq,
+      heading: heading ?? this.heading,
+      busOnline: busOnline ?? this.busOnline,
+      busLastSeenAt: busLastSeenAt ?? this.busLastSeenAt,
+      lastFixReceivedAt: lastFixReceivedAt ?? this.lastFixReceivedAt,
+      updateIntervalMs: updateIntervalMs ?? this.updateIntervalMs,
+      hasExplicitBoardedAt: hasExplicitBoardedAt ?? this.hasExplicitBoardedAt,
     );
   }
 
@@ -1366,7 +1451,9 @@ class StudentBusTransit {
           : previous.driverExperience,
       rfidCardNumber:
           rfidCardNumber.isNotEmpty ? rfidCardNumber : previous.rfidCardNumber,
-      boardedAt: boardedAt,
+      boardedAt: hasExplicitBoardedAt ? boardedAt : previous.boardedAt,
+      hasExplicitBoardedAt:
+          hasExplicitBoardedAt || previous.hasExplicitBoardedAt,
       pickupLocation:
           pickupLocation.isNotEmpty ? pickupLocation : previous.pickupLocation,
       destinationCampus: destinationCampus.isNotEmpty
@@ -1395,6 +1482,13 @@ class StudentBusTransit {
       isServerStream: isServerStream,
       isMoving: isMoving,
       recentEvents: recentEvents.isNotEmpty ? recentEvents : previous.recentEvents,
+      lastSeq: lastSeq ?? previous.lastSeq,
+      heading: heading ?? previous.heading,
+      busOnline: busOnline,
+      busLastSeenAt: busLastSeenAt ?? previous.busLastSeenAt,
+      lastFixReceivedAt: lastFixReceivedAt ?? previous.lastFixReceivedAt,
+      updateIntervalMs:
+          updateIntervalMs > 0 ? updateIntervalMs : previous.updateIntervalMs,
     );
   }
 }

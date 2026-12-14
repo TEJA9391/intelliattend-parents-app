@@ -179,14 +179,19 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
           slivers: [
             SliverAppBar(
               expandedHeight: MediaQuery.of(context).size.height * 0.45,
-              pinned: false,
+              // Apple-style: pinned compact bar + parallaxing map background.
+              pinned: true,
               floating: false,
               backgroundColor: bg,
               automaticallyImplyLeading: false,
               flexibleSpace: FlexibleSpaceBar(
-                background: Stack(
-                  fit: StackFit.expand,
-                  children: [
+                collapseMode: CollapseMode.parallax,
+                background: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final collapsed = constraints.maxHeight < 160;
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
                   DarkBusMap(
                     transit: transit,
                     isDark: true,
@@ -238,7 +243,24 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                       ),
                     ),
                   ),
-                  // header over map
+                  // Condensed title shown only in the collapsed pinned bar.
+                  if (collapsed)
+                    Positioned(
+                      left: 68,
+                      right: 110,
+                      bottom: 12,
+                      child: Text(
+                        _title,
+                        style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: headerPrimary),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  // header over map (expanded only)
+                  if (!collapsed)
                   Positioned(
                     left: 16,
                     right: 16,
@@ -328,7 +350,9 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                       ],
                     ),
                   ),
-                  ],
+                      ],
+                    );
+                  },
                 ),
               ),
             ),

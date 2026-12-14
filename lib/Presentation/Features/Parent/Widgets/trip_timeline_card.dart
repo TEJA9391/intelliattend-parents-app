@@ -9,22 +9,29 @@ class TripTimelineCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Only used on the dark BusTripLiveScreen: translucent dark fill, no blur.
-    const textMuted = Colors.white54;
-    const textPrimary = Colors.white;
+    // Follows the app theme; translucent fill, no blur.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final textMuted = isDark ? Colors.white54 : const Color(0xFF64748B);
+    final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
     final events = transit.tripTimeline ?? const <TripTimelineEvent>[];
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.05),
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.05)
+            : Colors.black.withValues(alpha: 0.03),
         borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.10)),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.10)
+              : Colors.black.withValues(alpha: 0.08),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text('Trip Timeline',
+          Text('Trip Timeline',
               style: TextStyle(
                   fontSize: 15, fontWeight: FontWeight.w700, color: textPrimary)),
           const SizedBox(height: 8),

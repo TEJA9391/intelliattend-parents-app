@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../../Theme/app_theme.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
 import '../Widgets/dark_bus_map.dart';
@@ -35,19 +36,16 @@ class BusTripLiveScreen extends StatefulWidget {
 class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
   late StudentBusTransit _transit;
 
-  /// 1.0 = 45% header shown, 0.0 = header shrunk away (scroll-linked).
-  final ValueNotifier<double> _headerScale = ValueNotifier<double>(1.0);
+  // Accumulated pull-down distance at the top of the card list. Opening the
+  // old fullscreen map requires a continuous pull beyond the threshold.
+  double _pullAccum = 0;
+  bool _openingFullscreen = false;
+  static const double _pullThreshold = 150;
 
   @override
   void initState() {
     super.initState();
     _transit = widget.initialTransit;
-  }
-
-  @override
-  void dispose() {
-    _headerScale.dispose();
-    super.dispose();
   }
 
   /// Pull down a little more (or tap expand) -> previous full-screen map
@@ -140,28 +138,26 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
     final controller = context.watch<ParentController>();
     final transit = controller.childTransit(widget.child.id) ?? _transit;
     _transit = transit;
+    // Trip screen follows the app theme (light/dark).
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final bg = isDark ? const Color(0xFF05080D) : AppTheme.bg(context);
+    final headerPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
+    final headerMuted =
+        isDark ? Colors.white54 : AppTheme.textSecondary(context);
 
     // Placeholder until the server sends trip stats: "--" when absent.
     final distanceLabel =
         transit.distanceKm == null ? '--' : transit.distanceKm!.toStringAsFixed(1);
 
     return Scaffold(
-      backgroundColor: const Color(0xFF05080D),
-      // Fixed full-map header (top ~45%): stays fully visible while the
-      // cards below scroll. Only the card list scrolls.
+      backgroundColor: bg,
+      // Fixed map header (top ~45%): stays put while the cards scroll.
+      // Pull down continuously at the top -> old full-screen map.
       body: Column(
         children: [
-          // Scroll up: header shrinks away. Scroll down: header returns.
-          // Pull down a little more at the top: full-screen map.
-          AnimatedBuilder(
-            animation: _headerScale,
-            builder: (context, _) {
-              final screenH = MediaQuery.of(context).size.height;
-              final h = screenH * 0.45 * _headerScale.value;
-              if (h <= 0) return const SizedBox.shrink();
-              return SizedBox(
-                height: h,
-                child: Stack(
+          SizedBox(
+            height: MediaQuery.of(context).size.height * 0.45,
+            child: Stack(
               fit: StackFit.expand,
               children: [
                   DarkBusMap(
@@ -178,8 +174,8 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                           colors: [
                             Colors.black.withValues(alpha: 0.15),
                             Colors.black.withValues(alpha: 0.0),
-                            const Color(0xFF05080D).withValues(alpha: 0.85),
-                            const Color(0xFF05080D),
+                            bg.withValues(alpha: 0.85),
+                            bg,
                           ],
                           stops: const [0.0, 0.4, 0.85, 1.0],
                         ),
@@ -232,10 +228,10 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                             Expanded(
                               child: Text(
                                 _locationLine,
-                                style: const TextStyle(
+                                style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
-                                    color: Colors.white70),
+                                    color: headerMuted),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -253,7 +249,7 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                                         lastFixAt: transit.lastFixReceivedAt,
                                         lastSeenAt: transit.busLastSeenAt,
                                         busOnline: transit.busOnline,
-                                        isDark: true,
+                                        isDark: isDark,
                                         compact: true,
                                       ),
                                     )
@@ -261,7 +257,7 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                                       lastFixAt: transit.lastFixReceivedAt,
                                       lastSeenAt: transit.busLastSeenAt,
                                       busOnline: transit.busOnline,
-                                      isDark: true,
+                                      isDark: isDark,
                                       compact: true,
                                     ),
                             ),
@@ -270,10 +266,10 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                         const SizedBox(height: 4),
                         Text(
                           _title,
-                          style: const TextStyle(
+                          style: TextStyle(
                               fontSize: 26,
                               fontWeight: FontWeight.w800,
-                              color: Colors.white),
+                              color: headerPrimary),
                         ),
                         const SizedBox(height: 4),
                         Row(
@@ -287,59 +283,51 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                                   color: Color(0xFF34D399),
                                   height: 1.0),
                             ),
-                            const Padding(
-                              padding: EdgeInsets.only(bottom: 6, left: 4),
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 6, left: 4),
                               child: Text('KM',
                                   style: TextStyle(
                                       fontSize: 12,
                                       fontWeight: FontWeight.w700,
-                                      color: Colors.white54)),
+                                      color: headerMuted)),
                             ),
                           ],
                         ),
                         const SizedBox(height: 2),
                         Text(
                           _subline,
-                          style: const TextStyle(
-                              fontSize: 12, color: Colors.white54),
+                          style: TextStyle(fontSize: 12, color: headerMuted),
                         ),
                       ],
                     ),
                   ),
               ],
             ),
-                );
-            },
           ),
           Expanded(
             // Scroll-linked header + pull-down-to-full-screen (see handler).
             child: NotificationListener<ScrollNotification>(
               onNotification: (notification) {
-                // Scroll up (content moves up): shrink header away.
-                // Scroll down: header grows back. Pull down a little more
-                // at the top (header already full): open old fullscreen map.
+                // No shrink/grow: header stays fixed. A continuous pull
+                // down at the top (accumulated overscroll past threshold)
+                // opens the old full-screen map.
                 if (notification is OverscrollNotification &&
                     notification.overscroll < 0) {
-                  if (_headerScale.value >= 1.0) {
+                  _pullAccum += -notification.overscroll;
+                  if (_pullAccum > _pullThreshold && !_openingFullscreen) {
+                    _openingFullscreen = true;
+                    _pullAccum = 0;
                     WidgetsBinding.instance.addPostFrameCallback((_) {
-                      if (mounted) _openLegacyFullscreen(transit);
+                      if (!mounted) return;
+                      _openLegacyFullscreen(transit);
+                      _openingFullscreen = false;
                     });
-                  } else {
-                    _headerScale.value = (_headerScale.value +
-                            (-notification.overscroll) / 250)
-                        .clamp(0.0, 1.0);
                   }
                   return true;
                 }
-                if (notification is ScrollUpdateNotification) {
-                  final d = notification.scrollDelta ?? 0;
-                  if (d != 0) {
-                    final v =
-                        (_headerScale.value - d / 250).clamp(0.0, 1.0);
-                    if ((v - _headerScale.value).abs() > 0.002) {
-                      _headerScale.value = v;
-                    }
-                  }
+                if (notification is ScrollUpdateNotification &&
+                    (notification.scrollDelta ?? 0) > 0) {
+                  _pullAccum = 0;
                 }
                 return false;
               },
@@ -354,23 +342,26 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 12, vertical: 6),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.07),
+                            color: isDark
+                                ? Colors.white.withValues(alpha: 0.07)
+                                : Colors.black.withValues(alpha: 0.04),
                             borderRadius: BorderRadius.circular(20),
                             border: Border.all(
-                                color:
-                                    Colors.white.withValues(alpha: 0.12)),
+                                color: isDark
+                                    ? Colors.white.withValues(alpha: 0.12)
+                                    : Colors.black.withValues(alpha: 0.10)),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(Icons.open_in_full_rounded,
-                                  size: 13, color: Colors.white70),
-                              SizedBox(width: 6),
+                                  size: 13, color: headerMuted),
+                              const SizedBox(width: 6),
                               Text('Pull down for full map',
                                   style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: Colors.white70)),
+                                      color: headerMuted)),
                             ],
                           ),
                         ),
@@ -426,17 +417,24 @@ class _GlassCircleButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Solid dark button (readable on light map tiles), like the previous
-    // fullscreen floating buttons. No blur.
+    // Solid button following the theme (like the previous fullscreen
+    // floating buttons): dark in dark mode, white in light mode. No blur.
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return GestureDetector(
       onTap: onTap,
       child: Container(
         width: 44,
         height: 44,
         decoration: BoxDecoration(
-          color: const Color(0xF21F2937),
+          color: isDark
+              ? const Color(0xF21F2937)
+              : Colors.white.withValues(alpha: 0.95),
           shape: BoxShape.circle,
-          border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
+          border: Border.all(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.35)
+                : Colors.black.withValues(alpha: 0.12),
+          ),
           boxShadow: const [
             BoxShadow(
               color: Colors.black45,
@@ -445,7 +443,8 @@ class _GlassCircleButton extends StatelessWidget {
             ),
           ],
         ),
-        child: Icon(icon, color: Colors.white, size: 20),
+        child: Icon(icon,
+            color: isDark ? Colors.white : const Color(0xFF0F172A), size: 20),
       ),
     );
   }

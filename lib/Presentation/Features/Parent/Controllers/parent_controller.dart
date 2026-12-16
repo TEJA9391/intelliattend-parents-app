@@ -59,6 +59,18 @@ class ParentController extends ChangeNotifier {
       await _loadSavedChildAvatars(prefs);
       await _loadSavedHealthRecords();
       await fetchProfileFromServer();
+      if (!_hasServerChildren) {
+        // Local/mock mode only: no server refresh will run, so release the
+        // dashboard loading placeholder immediately after bootstrap.
+        if (!_initialTransitLoaded) {
+          _initialTransitLoaded = true;
+          notifyListeners();
+        }
+      } else if (!_initialTransitLoaded) {
+        // Server mode: guarantee the first transit refresh runs even if the
+        // WebSocket has not connected yet (placeholder holds until done).
+        unawaited(refreshActiveTransit());
+      }
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[ParentSync] Bootstrap error: $e');
@@ -80,26 +92,6 @@ class ParentController extends ChangeNotifier {
           .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
           .toList();
       if (loaded.isNotEmpty) {
-        if (loaded.every((c) => c.id == 'child_1' || c.id == 'child_2') &&
-            !loaded.any((c) => c.id == 'child_3')) {
-          final firstParts = loaded.first.name.trim().split(RegExp(r'\s+'));
-          final surname = firstParts.length > 1 ? firstParts.last : 'Boora';
-          loaded.add(
-            ChildProfile(
-              id: 'child_3',
-              name: 'Rohan $surname',
-              rollNumber: '08',
-              program: 'Class 4',
-              semester: 'Section C',
-              avatarUrl: 'preset:tech_boy',
-              bloodGroup: 'A+ve',
-              mentorName: 'Mrs. Meera Roy (Class Teacher)',
-              mentorPhone: '+91 98450 44556',
-              overallAttendance: 96.4,
-              academicYear: '2026 - 2027',
-            ),
-          );
-        }
         _children
           ..clear()
           ..addAll(loaded);
@@ -1201,6 +1193,19 @@ class ParentController extends ChangeNotifier {
   bool get isChildOnBus => _childTransits[_activeChildId]?.isOnBus ?? false;
   bool isChildIdOnBus(String childId) =>
       _childTransits[childId]?.isOnBus ?? false;
+
+  /// First child currently on an active bus trip, if any.
+  String? get onBusChildId {
+    for (final e in _childTransits.entries) {
+      if (e.value.isOnBus) return e.key;
+    }
+    return null;
+  }
+
+  StudentBusTransit? get onBusTransit {
+    final id = onBusChildId;
+    return id == null ? null : _childTransits[id];
+  }
   bool get _isWsConnected =>
       _isWsConnectedOverride?.call() ?? WebSocketService().isConnected;
 
@@ -1244,18 +1249,39 @@ class ParentController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  bool _initialTransitLoaded = false;
+
+  /// True once the first full transit refresh has completed. The dashboard
+  /// shows a loading placeholder until then instead of flashing the
+  /// Enrolled card before (possibly) switching to the live bus map.
+  bool get initialTransitLoaded => _initialTransitLoaded;
+  bool get hasServerChildren => _hasServerChildren;
+
   Future<void> refreshActiveTransit() async {
     if (_disposed) return;
-    final liveIds = _childTransits.entries
-        .where((e) => e.value.isOnBus && e.value.isServerStream)
-        .map((e) => e.key)
-        .toSet();
-    if (_hasServerChildren && _activeChildId.isNotEmpty) {
-      liveIds.add(_activeChildId);
-    }
-    for (final childId in liveIds) {
-      if (_disposed) return;
-      await fetchChildTransit(childId, notifyAlert: true);
+    try {
+      final liveIds = _childTransits.entries
+          .where((e) => e.value.isOnBus && e.value.isServerStream)
+          .map((e) => e.key)
+          .toSet();
+      if (_hasServerChildren) {
+        // Cold start/resume: the on-bus child may not be the selected child,
+        // so refresh every visible child's transit (few children; cheap).
+        liveIds.addAll(children.map((c) => c.id));
+        if (_activeChildId.isNotEmpty) liveIds.add(_activeChildId);
+      }
+      for (final childId in liveIds) {
+        if (_disposed) return;
+        await fetchChildTransit(childId, notifyAlert: true);
+      }
+    } finally {
+      // Only release the placeholder once real (cached/server) children are
+      // known AND a refresh ran for them. A refresh that raced ahead of
+      // child loading (dummy seed ids) must not lift the placeholder.
+      if (!_initialTransitLoaded && !_disposed && _hasServerChildren) {
+        _initialTransitLoaded = true;
+        notifyListeners();
+      }
     }
   }
 
@@ -1456,6 +1482,7 @@ class ParentController extends ChangeNotifier {
     }
     _childTransits[childId] = transit;
     _syncLiveTransitPolling();
+    _updateBusTripProgressNotification(childId, transit);
 
     if (transit.isOnBus && confirmedEnd) {
       _reachedAutoExitTimers[childId] ??= Timer(
@@ -1557,6 +1584,9 @@ class ParentController extends ChangeNotifier {
           }
         }
 
+        // Keep the Uber-style live notification in sync with every transit update.
+        _updateBusTripProgressNotification(childId, transit);
+
         if (emitLocalPush &&
             SyncFcmHandler.claimTransitNotification(childId, stageKey)) {
           final pushPrefix = transit.isReached ? '✅ ' : '🚌 ';
@@ -1579,6 +1609,107 @@ class ParentController extends ChangeNotifier {
     if (shouldNotifyListeners && !_disposed) {
       notifyListeners();
     }
+  }
+
+  static double _haversineKm(double lat1, double lng1, double lat2, double lng2) {
+    const r = 6371.0;
+    final dLat = (lat2 - lat1) * (pi / 180.0);
+    final dLng = (lng2 - lng1) * (pi / 180.0);
+    final a = (sin(dLat / 2) * sin(dLat / 2)) +
+        (cos(lat1 * (pi / 180.0)) *
+            cos(lat2 * (pi / 180.0)) *
+            sin(dLng / 2) *
+            sin(dLng / 2));
+    return r * 2 * atan2(sqrt(a), sqrt(1 - a));
+  }
+
+  void _updateBusTripProgressNotification(String childId, StudentBusTransit transit) {
+    final notifId = 7000 + childId.hashCode.abs() % 1000;
+    final confirmedEnd =
+        transit.isServerStream ? transit.isConfirmedArrival : transit.isReached;
+    if (!transit.isOnBus || confirmedEnd) {
+      NotificationService().cancelBusTripProgressNotification(notifId);
+      return;
+    }
+
+    // Uber-style: progress based on actual distance moved toward destination.
+    final startLat = transit.pickupLat;
+    final startLng = transit.pickupLng;
+    final destLat = transit.destLat;
+    final destLng = transit.destLng;
+    final busPos = transit.liveBusPosition;
+    final busLat = busPos.$1;
+    final busLng = busPos.$2;
+
+    double? totalKm = transit.distanceKm;
+    if ((totalKm == null || totalKm <= 0) &&
+        startLat != null && startLng != null &&
+        destLat.abs() > 0.0001 || destLng.abs() > 0.0001) {
+      if (startLat != null && startLng != null) {
+        final d = _haversineKm(startLat, startLng, destLat, destLng);
+        if (d > 0.05) totalKm = d;
+      }
+    }
+
+    double? movedKm;
+    if (startLat != null && startLng != null && busLat.abs() > 0.0001) {
+      final d = _haversineKm(startLat, startLng, busLat, busLng);
+      // Ignore GPS jitter (< 30m) as "not moved".
+      if (d >= 0.03) movedKm = d;
+    }
+    // Prefer server-reported distance when meaningful.
+    if (transit.distanceKm != null && transit.distanceKm! > 0 && transit.remainingKm > 0) {
+      movedKm = (transit.distanceKm! - transit.remainingKm).clamp(0.0, transit.distanceKm!);
+    }
+
+    int progress = 0;
+    bool hasProgress = false;
+    if (movedKm != null && totalKm != null && totalKm > 0) {
+      progress = ((movedKm / totalKm) * 100).round().clamp(0, 100);
+      hasProgress = movedKm >= 0.03;
+    } else if (transit.progressFraction > 0.01) {
+      progress = (transit.progressFraction * 100).round().clamp(0, 100);
+      hasProgress = true;
+    }
+
+    final dest =
+        transit.destinationType == TransitDestinationType.school ? 'Campus' : 'Home';
+    final origin = transit.destinationType == TransitDestinationType.school ? 'Home' : 'Campus';
+    final busLabel = transit.busNumber.split('(').first.trim();
+    final hasGps = transit.hasValidGps;
+    final movedEnough = movedKm != null && movedKm >= 0.03;
+    final isMoving = transit.isVehicleMoving && movedEnough && hasGps;
+    final remainingKmVal = (totalKm != null && movedKm != null)
+        ? (totalKm - movedKm).clamp(0.0, totalKm)
+        : (transit.remainingKm > 0 ? transit.remainingKm : null);
+
+    String status;
+    if (!hasGps) {
+      status = 'Location unavailable';
+    } else if (transit.stage == TransitStage.approachingCampus || (remainingKmVal != null && remainingKmVal <= 0.3 && movedEnough)) {
+      status = 'Bus is approaching';
+    } else if (isMoving) {
+      status = 'Bus is on the way';
+    } else {
+      status = 'Bus is waiting for departure';
+    }
+
+    final movedText = movedKm != null ? '${movedKm.toStringAsFixed(2)} km covered' : 'Covered: --';
+    final leftText = remainingKmVal != null ? '${remainingKmVal.toStringAsFixed(2)} km left' : 'Left: --';
+    // ETA only when server provides it (never fabricated, never 0 when missing).
+    final eta = (transit.estimatedMinutes > 0) ? 'ETA ${transit.estimatedMinutes} min' : 'ETA unavailable';
+    NotificationService().showBusTripProgressNotification(
+      id: notifId,
+      title: '$busLabel \u00B7 $dest',
+      body: status,
+      progress: hasProgress ? progress : 0,
+      maxProgress: hasProgress ? 100 : 0,
+      origin: origin,
+      destination: dest,
+      eta: eta,
+      distanceText: 'Covered: ${movedKm != null ? "${movedKm.toStringAsFixed(2)} km" : "--"}  |  Left: ${remainingKmVal != null ? "${remainingKmVal.toStringAsFixed(2)} km" : "--"}',
+      isMoving: isMoving,
+    );
   }
 
   void tapRfidBoardBus(String childId) {
@@ -1611,18 +1742,14 @@ class ParentController extends ChangeNotifier {
     _childTransits[childId] = existing.copyWith(
       isOnBus: true,
       boardedAt: DateTime.now(),
-      progressFraction: 0.12,
-      estimatedMinutes: 14,
-      remainingKm: 4.8,
-      currentSpeed: 36.0,
       stage: TransitStage.boarded,
       destinationType: destType,
       destinationCampus: destTitle,
       routeName: routeTitle,
-      stops: _updateStopsProgress(existing.stops, 0.12),
     );
 
     _startTransitTimer();
+    _updateBusTripProgressNotification(childId, _childTransits[childId]!);
     notifyListeners();
 
     // Trigger instant system push alert to parent
@@ -1661,6 +1788,8 @@ class ParentController extends ChangeNotifier {
   void tapRfidDeboardBus(String childId) {
     final existing = _childTransits[childId];
     if (existing == null) return;
+    final notifId = 7000 + childId.hashCode.abs() % 1000;
+    NotificationService().cancelBusTripProgressNotification(notifId);
 
     final reachedStage =
         existing.destinationType == TransitDestinationType.school
@@ -1748,7 +1877,9 @@ class ParentController extends ChangeNotifier {
 
       for (final childId in _childTransits.keys) {
         final current = _childTransits[childId];
-        if (current != null && current.isOnBus) {
+        // NEVER simulate movement/ETA for real server-stream trips.
+        // Server/WS is the only source of truth for live bus GPS/ETA.
+        if (current != null && current.isOnBus && !current.isServerStream) {
           // If already reached destination, automatically exit live tracking
           if (current.isReached) {
             final targetChildId = childId;

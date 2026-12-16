@@ -15,6 +15,9 @@ import '../Widgets/glass_card.dart';
 import '../Widgets/trip_details_card.dart';
 import '../Widgets/trip_splits_card.dart';
 import '../Widgets/trip_timeline_card.dart';
+import 'parent_trip_details_screen.dart';
+import 'parent_trip_splits_screen.dart';
+import 'parent_trip_timeline_screen.dart';
 import '../Widgets/google_bus_map_markers.dart';
 
 /// Apple-Fitness-style live bus trip screen (dark, full-bleed map top ~45%).
@@ -119,6 +122,30 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
 
 
 
+
+  Widget _buildSectionHeader(BuildContext context, String title, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Row(
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: Color(0xFF2DD4BF),
+              ),
+            ),
+            const Spacer(),
+            const Icon(Icons.chevron_right_rounded, size: 24, color: Color(0xFF2DD4BF)),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -374,10 +401,25 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  _buildSectionHeader(context, 'Trip Details', () {
+                    Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => ParentTripDetailsScreen(transit: transit),
+                    ));
+                  }),
                   TripDetailsCard(transit: transit),
                   const SizedBox(height: 16),
+                  _buildSectionHeader(context, 'Splits', () {
+                    Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => ParentTripSplitsScreen(transit: transit),
+                    ));
+                  }),
                   TripSplitsCard(transit: transit),
                   const SizedBox(height: 16),
+                  _buildSectionHeader(context, 'Trip Timeline', () {
+                    Navigator.of(context).push(MaterialPageRoute(
+                      builder: (_) => ParentTripTimelineScreen(transit: transit),
+                    ));
+                  }),
                   TripTimelineCard(transit: transit),
                   const SizedBox(height: 24),
                   if (transit.isReached)

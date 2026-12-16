@@ -35,6 +35,7 @@ class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.intelliattend.faculty/hardware"
     private val DEEPLINK_CHANNEL = "com.intelliattend.parent/deeplink"
     private val SECURITY_CHANNEL = "com.intelliattend.parent/security"
+    private val BUS_LIVE_CHANNEL = "com.intelliattend.parent/bus_live_notification"
     private val REQ_CONFIRM_CREDENTIAL = 4107
     private var pendingCredentialResult: MethodChannel.Result? = null
     private lateinit var hardwareProvider: HardwareProvider
@@ -201,6 +202,31 @@ class MainActivity : FlutterFragmentActivity() {
                         @Suppress("DEPRECATION")
                         startActivityForResult(intent, REQ_CONFIRM_CREDENTIAL)
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BUS_LIVE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "show" -> {
+                    BusLiveNotification.showOrUpdate(
+                        context = this,
+                        title = call.argument<String>("title") ?: "Bus tracking",
+                        subtitle = call.argument<String>("subtitle") ?: "",
+                        origin = call.argument<String>("origin") ?: "Pickup",
+                        destination = call.argument<String>("destination") ?: "Destination",
+                        eta = call.argument<String>("eta") ?: "",
+                        distanceText = call.argument<String>("distanceText") ?: "",
+                        progress = call.argument<Int>("progress") ?: 0,
+                        indeterminate = call.argument<Boolean>("indeterminate") ?: false,
+                        isMoving = call.argument<Boolean>("isMoving") ?: false,
+                    )
+                    result.success(true)
+                }
+                "cancel" -> {
+                    BusLiveNotification.cancel(this)
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }

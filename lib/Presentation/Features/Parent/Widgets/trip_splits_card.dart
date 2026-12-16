@@ -1,19 +1,33 @@
 import 'package:flutter/material.dart';
 
 import '../Models/parent_models.dart';
+import '../Screens/parent_trip_splits_screen.dart';
+import 'google_bus_map_markers.dart';
 
-class TripSplitsCard extends StatelessWidget {
+class TripSplitsCard extends StatefulWidget {
   final StudentBusTransit transit;
 
   const TripSplitsCard({super.key, required this.transit});
 
   @override
+  State<TripSplitsCard> createState() => _TripSplitsCardState();
+}
+
+class _TripSplitsCardState extends State<TripSplitsCard> {
+  bool _expanded = false;
+
+  @override
   Widget build(BuildContext context) {
+    final transit = widget.transit;
     // Follows the app theme; translucent fill, no blur.
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final textMuted = isDark ? Colors.white54 : const Color(0xFF64748B);
     final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
-    final splits = transit.splits ?? const <TripSplit>[];
+    final splits = derivedTripSplits(transit);
+    // Collapsed: latest 3 splits only. Expanded: all rows.
+    final visibleSplits = (_expanded || splits.length <= 3)
+        ? splits
+        : splits.sublist(splits.length - 3);
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -51,7 +65,7 @@ class TripSplitsCard extends StatelessWidget {
               ],
             ),
             const Divider(height: 12),
-            ...splits.map((s) => Padding(
+            ...visibleSplits.map((s) => Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Row(
                     children: [
@@ -62,6 +76,24 @@ class TripSplitsCard extends StatelessWidget {
                     ],
                   ),
                 )),
+            if (splits.length > 3)
+              Align(
+                alignment: Alignment.centerRight,
+                child: InkWell(
+                  onTap: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => ParentTripSplitsScreen(transit: transit),
+                      ),
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(20),
+                  child: const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Icon(Icons.chevron_right_rounded, size: 28),
+                  ),
+                ),
+              ),
           ],
         ],
       ),

@@ -57,6 +57,10 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
   LatLng? _animFromLoc;
   LatLng? _animToLoc;
   double _bearingDegrees = 0;
+  String? _lastFittedTripKey;
+  List<LatLng> _plannedRoute = const <LatLng>[];
+  String? _plannedRouteKey;
+  bool _plannedRouteFetching = false;
 
   @override
   void initState() {
@@ -196,6 +200,30 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
     }
   }
 
+  /// Fit the camera once per trip so origin + destination are both visible
+  /// (otherwise the map stays zoomed on the stationary bus at pickup).
+  void _maybeFitRoute(LatLng? origin, LatLng? destination) {
+    if (origin == null || destination == null) return;
+    if (!widget.autoFollow) return;
+    final key =
+        '${widget.transit.tripId ?? ''}|${widget.transit.destinationType.name}|'
+        '${destination.latitude.toStringAsFixed(4)},${destination.longitude.toStringAsFixed(4)}';
+    if (_lastFittedTripKey == key) return;
+    _lastFittedTripKey = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      try {
+        _mapController.fitCamera(
+          CameraFit.bounds(
+            bounds: LatLngBounds.fromPoints([origin, destination]),
+            padding: const EdgeInsets.all(60),
+            maxZoom: 13.0,
+          ),
+        );
+      } catch (_) {}
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -225,6 +253,8 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
 
     final busLoc = _getBusLocation();
     final LatLng? startLoc = resolvePickupSpot(widget.transit);
+    final LatLng? destLoc = resolveDestinationSpot(widget.transit);
+    _maybeFitRoute(startLoc ?? busLoc, destLoc);
 
     return ClipRRect(
       clipBehavior: Clip.antiAlias,
@@ -247,6 +277,34 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
                       },
                     )
                   : const <LatLng>[];
+              // Planned road route (origin -> destination) via OSRM.
+              List<LatLng> plannedRoadPoints = const <LatLng>[];
+              if (startLoc != null && destLoc != null && roadPoints.length < 2) {
+                final routeKey =
+                    '${widget.transit.tripId ?? ''}|${widget.transit.destinationType.name}';
+                if (_plannedRouteKey != routeKey) {
+                  _plannedRoute = const <LatLng>[];
+                  _plannedRouteKey = routeKey;
+                  _plannedRouteFetching = false;
+                }
+                if (_plannedRoute.length >= 2) {
+                  plannedRoadPoints = _plannedRoute;
+                } else if (!_plannedRouteFetching) {
+                  _plannedRouteFetching = true;
+                  RoadRouteService.instance.fetchRouteBetween(startLoc, destLoc).then((pts) {
+                    if (mounted && pts.length >= 2) {
+                      setState(() => _plannedRoute = pts);
+                    }
+                    _plannedRouteFetching = false;
+                  });
+                }
+              }
+              // Only move the bus symbol when a real road/track line is established.
+              // Prevents jitter/off-road jumps when the blue line is missing.
+              final hasEstablishedRoute = roadPoints.length >= 2;
+              final busDisplayLoc = (hasEstablishedRoute && widget.transit.isVehicleMoving)
+                  ? animatedBusLoc
+                  : (startLoc ?? busLoc);
               return FlutterMap(
                 mapController: _mapController,
                 options: MapOptions(
@@ -280,7 +338,23 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
                       polylines: buildGoogleRoadPolylines(roadPoints),
                     ),
 
-                  // Two clean Google Maps-style spots only (Origin Pickup + Live Moving Bus)
+                  // Route line from pickup to destination (always visible).
+                  if (startLoc != null && destLoc != null && roadPoints.length < 2)
+                    PolylineLayer(
+                      polylines: _plannedRoute.length >= 2
+                          ? buildGoogleRoadPolylines(_plannedRoute)
+                          : [
+                              Polyline(
+                                points: [startLoc, destLoc],
+                                strokeWidth: 4,
+                                color: const Color(0xFF10B981),
+                                strokeCap: StrokeCap.round,
+                                strokeJoin: StrokeJoin.round,
+                              ),
+                            ],
+                    ),
+
+                  // Google Maps-style spots: Origin Pickup, Destination, Live Bus
                   MarkerLayer(
                     markers: [
                       if (startLoc != null)
@@ -290,14 +364,27 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
                           height: 24,
                           child: const GooglePickupSpotMarker(size: 24),
                         ),
+                      if (destLoc != null)
+                        Marker(
+                          point: destLoc,
+                          width: 60,
+                          height: 60,
+                          alignment: Alignment.topCenter,
+                          child: GoogleDestinationMarker(
+                            label: widget.transit.destinationType ==
+                                    TransitDestinationType.school
+                                ? 'Campus'
+                                : 'Home',
+                          ),
+                        ),
                       Marker(
-                        point: animatedBusLoc,
+                        point: busDisplayLoc,
                         width: 68,
                         height: 68,
                         child: GoogleLiveBusPuck(
                           pulseValue: _pulseAnimation.value,
                           bearingDegrees: _bearingDegrees,
-                          isMoving: widget.transit.isVehicleMoving,
+                          isMoving: hasEstablishedRoute && widget.transit.isVehicleMoving,
                           puckSize: 38,
                         ),
                       ),

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -11,12 +13,14 @@ class StudentAcademicCard extends StatefulWidget {
   final ChildProfile child;
   final StudentBusTransit? transit;
   final VoidCallback? onRfidBusTap;
+  final VoidCallback? onSingleTapWhenOnBus;
 
   const StudentAcademicCard({
     super.key,
     required this.child,
     this.transit,
     this.onRfidBusTap,
+    this.onSingleTapWhenOnBus,
   });
 
   @override
@@ -25,6 +29,58 @@ class StudentAcademicCard extends StatefulWidget {
 
 class _StudentAcademicCardState extends State<StudentAcademicCard> {
   bool _isBackFlipped = false;
+  Timer? _reachedExpiryTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncReachedExpiryTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant StudentAcademicCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.transit?.reachedAt != widget.transit?.reachedAt ||
+        oldWidget.transit?.deboardedAt != widget.transit?.deboardedAt ||
+        oldWidget.transit?.isOnBus != widget.transit?.isOnBus) {
+      _syncReachedExpiryTimer();
+    }
+  }
+
+  @override
+  void dispose() {
+    _reachedExpiryTimer?.cancel();
+    super.dispose();
+  }
+
+  DateTime? _activeReachedTime() {
+    if (widget.transit?.isOnBus == true) return null;
+    final ts = widget.transit?.reachedAt ?? widget.transit?.deboardedAt;
+    if (ts == null) return null;
+    if (DateTime.now().difference(ts) >= const Duration(minutes: 2)) {
+      return null;
+    }
+    return ts;
+  }
+
+  void _syncReachedExpiryTimer() {
+    _reachedExpiryTimer?.cancel();
+    final ts = _activeReachedTime();
+    if (ts == null) return;
+    final remaining = const Duration(minutes: 2) - DateTime.now().difference(ts);
+    if (remaining <= Duration.zero) return;
+    _reachedExpiryTimer = Timer(remaining + const Duration(milliseconds: 50), () {
+      if (mounted) setState(() {});
+    });
+  }
+
+  String _formatClockTime(DateTime dt) {
+    final local = dt.toLocal();
+    final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final min = local.minute.toString().padLeft(2, '0');
+    final suffix = local.hour >= 12 ? 'PM' : 'AM';
+    return '$hour12:$min $suffix';
+  }
 
   void _toggleFlip() {
     HapticFeedback.lightImpact();
@@ -123,8 +179,10 @@ class _StudentAcademicCardState extends State<StudentAcademicCard> {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap:
-              _toggleFlip, // Tapping anywhere on the card flips between Front & Back!
+          onTap: (widget.transit?.isOnBus == true &&
+                  widget.onSingleTapWhenOnBus != null)
+              ? widget.onSingleTapWhenOnBus
+              : _toggleFlip, // Tapping when on-bus returns to live map; otherwise flips Front & Back
           borderRadius: BorderRadius.circular(22),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
@@ -523,6 +581,40 @@ class _StudentAcademicCardState extends State<StudentAcademicCard> {
     final bool isLive = widget.transit?.isOnBus == true;
 
     if (!isLive) {
+      final arrivedAt = _activeReachedTime();
+      if (arrivedAt != null) {
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
+          decoration: BoxDecoration(
+            color: const Color(0xFF10B981).withValues(alpha: isDark ? 0.22 : 0.14),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: const Color(0xFF10B981).withValues(alpha: 0.45),
+              width: 1.0,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.check_circle_rounded,
+                size: 13.5,
+                color: Color(0xFF10B981),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                'Reached • ${_formatClockTime(arrivedAt)}',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF10B981),
+                ),
+              ),
+            ],
+          ),
+        );
+      }
+
       return Material(
         color: Colors.transparent,
         child: InkWell(

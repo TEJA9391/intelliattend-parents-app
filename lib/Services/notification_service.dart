@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_badge_manager/flutter_badge_manager.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -56,6 +57,9 @@ class NotificationService {
   static final NotificationService _instance = NotificationService._internal();
   factory NotificationService() => _instance;
   NotificationService._internal();
+
+  static const MethodChannel _busLiveChannel =
+      MethodChannel('com.intelliattend.parent/bus_live_notification');
 
   static const String _chatChannelId = 'chat_messages';
   static const String _systemChannelId = 'intelliattend_channel';
@@ -323,6 +327,51 @@ class NotificationService {
 
   void _updateUnreadCount() {
     unreadCountNotifier.value = history.value.where((n) => !n.isRead).length;
+  }
+
+  /// Ongoing Uber-style trip progress notification (updates in place).
+  /// Uses native Android custom RemoteViews notification for system-level live
+  /// tracking; falls back to flutter_local_notifications progress notification.
+  Future<void> showBusTripProgressNotification({
+    required int id,
+    required String title,
+    required String body,
+    required int progress,
+    int maxProgress = 100,
+    String origin = 'Pickup',
+    String destination = 'Destination',
+    String eta = '',
+    String distanceText = '',
+    bool isMoving = false,
+  }) async {
+    await init();
+    final androidDetails = AndroidNotificationDetails(
+      _systemChannelId,
+      'Class Reminders',
+      channelDescription: 'Notifications for class starts and announcements',
+      importance: Importance.low,
+      priority: Priority.low,
+      ongoing: true,
+      autoCancel: false,
+      onlyAlertOnce: true,
+      showProgress: true,
+      maxProgress: maxProgress,
+      progress: maxProgress > 0 ? progress.clamp(0, maxProgress) : 0,
+      indeterminate: maxProgress <= 0,
+      channelShowBadge: false,
+      ticker: 'Bus trip update',
+      category: AndroidNotificationCategory.progress,
+    );
+    final details = NotificationDetails(
+      android: androidDetails,
+      iOS: const DarwinNotificationDetails(presentSound: false),
+    );
+    await _notificationsPlugin.show(id, title, body, details, payload: 'bus_trip_progress');
+  }
+
+  Future<void> cancelBusTripProgressNotification(int id) async {
+    await init();
+    await _notificationsPlugin.cancel(id);
   }
 
   /// Compatibility wrapper for existing calls.

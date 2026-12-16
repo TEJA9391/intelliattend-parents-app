@@ -131,15 +131,33 @@ class RetryInterceptor extends Interceptor {
         err.type == DioExceptionType.receiveTimeout ||
         err.type == DioExceptionType.connectionError) {
       if (!kReleaseMode) {
-        final fallback = dotenv.env['API_FALLBACK_URL'] ?? 'http://127.0.0.1:8000';
-        if (fallback.isNotEmpty && _dio.options.baseUrl != fallback) {
-          try {
-            final probe = await _dio.getUri(Uri.parse('$fallback/api/v1/health'));
-            if (probe.statusCode == 200) {
-              ApiClient().updateBaseUrl(fallback);
-              err.requestOptions.baseUrl = fallback;
-            }
-          } catch (_) {}
+        final rawFallbacks =
+            dotenv.env['API_FALLBACK_URL'] ?? 'http://127.0.0.1:8000';
+        final candidates = rawFallbacks
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty && e != _dio.options.baseUrl);
+        final probeDio = Dio(BaseOptions(
+          connectTimeout: const Duration(seconds: 3),
+          receiveTimeout: const Duration(seconds: 3),
+        ));
+        try {
+          for (final fallback in candidates) {
+            try {
+              final probe = await probeDio.get('$fallback/api/v1/health');
+              final body = probe.data;
+              final isHealthy = probe.statusCode == 200 &&
+                  body is Map &&
+                  body['status'] == 'ok';
+              if (isHealthy) {
+                ApiClient().updateBaseUrl(fallback);
+                err.requestOptions.baseUrl = fallback;
+                break;
+              }
+            } catch (_) {}
+          }
+        } finally {
+          probeDio.close();
         }
       }
       await Future.delayed(Duration(seconds: (retries + 1) * 2));

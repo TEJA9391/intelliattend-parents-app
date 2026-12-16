@@ -33,7 +33,12 @@ class ParentController extends ChangeNotifier {
     bool Function()? isWsConnectedOverride,
   })  : _clock = clock ?? DateTime.now,
         _isWsConnectedOverride = isWsConnectedOverride {
-    _initMockData();
+    // Only seed mock data in debug mode for offline/demo development.
+    // In production, children come from the server/cache only, so the
+    // dashboard never briefly shows stale placeholder children.
+    if (kDebugMode) {
+      _initMockData();
+    }
     _wsSubscription = WebSocketService().events.listen(_handleWsEvent);
     _wsConnSubscription =
         WebSocketService().connectionState.listen(_handleWsConnectionState);
@@ -58,17 +63,15 @@ class ParentController extends ChangeNotifier {
       await _loadSavedParentName();
       await _loadSavedChildAvatars(prefs);
       await _loadSavedHealthRecords();
+      // Single notify after cache load (avoid multiple rebuilds).
+      notifyListeners();
       await fetchProfileFromServer();
-      if (!_hasServerChildren) {
-        // Local/mock mode only: no server refresh will run, so release the
-        // dashboard loading placeholder immediately after bootstrap.
-        if (!_initialTransitLoaded) {
-          _initialTransitLoaded = true;
-          notifyListeners();
-        }
-      } else if (!_initialTransitLoaded) {
-        // Server mode: guarantee the first transit refresh runs even if the
-        // WebSocket has not connected yet (placeholder holds until done).
+      // One final notify after server sync (covers both mock and server mode).
+      if (!_initialTransitLoaded) {
+        _initialTransitLoaded = true;
+      }
+      notifyListeners();
+      if (_hasServerChildren) {
         unawaited(refreshActiveTransit());
       }
     } catch (e) {
@@ -96,6 +99,7 @@ class ParentController extends ChangeNotifier {
           ..clear()
           ..addAll(loaded);
         _hasServerChildren = true;
+        _childrenLoaded = true;
         if (!_children.any((c) => c.id == _activeChildId)) {
           _activeChildId = _children.first.id;
         }
@@ -653,10 +657,30 @@ class ParentController extends ChangeNotifier {
         .toList();
     if (serverChildren.isEmpty) return;
 
+    // Dedupe: skip if the list is identical to current children.
+    final currentIds = _children.map((c) => c.id).toList();
+    final newIds = serverChildren.map((c) => c.id).toList();
+    if (currentIds.length == newIds.length &&
+        currentIds.toSet().containsAll(newIds) &&
+        newIds.toSet().containsAll(currentIds)) {
+      // Same set of children — only update fields if changed, no notify storm.
+      bool changed = false;
+      for (final sc in serverChildren) {
+        final idx = _children.indexWhere((c) => c.id == sc.id);
+        if (idx >= 0 && _children[idx] != sc) {
+          _children[idx] = sc;
+          changed = true;
+        }
+      }
+      if (changed) notifyListeners();
+      return;
+    }
+
     _children
       ..clear()
       ..addAll(serverChildren);
     _hasServerChildren = true;
+    _childrenLoaded = true;
     if (!_children.any((c) => c.id == _activeChildId)) {
       _activeChildId = _children.first.id;
     }
@@ -870,8 +894,10 @@ class ParentController extends ChangeNotifier {
 
   bool _isLoading = false;
   bool get isLoading => _isLoading;
+  bool _childrenLoaded = false;
+  bool get childrenLoaded => _childrenLoaded;
 
-  String _activeChildId = 'child_1';
+  String _activeChildId = '';  // set when children load
   String get activeChildId => _activeChildId;
 
   final List<ChildProfile> _children = [];
@@ -977,9 +1003,24 @@ class ParentController extends ChangeNotifier {
         orElse: () => visible.first,
       );
     }
-    return _children.firstWhere(
-      (c) => c.id == _activeChildId,
-      orElse: () => _children.first,
+    if (_children.isNotEmpty) {
+      return _children.firstWhere(
+        (c) => c.id == _activeChildId,
+        orElse: () => _children.first,
+      );
+    }
+    return const ChildProfile(
+      id: '',
+      name: '',
+      rollNumber: '',
+      program: '',
+      semester: '',
+      avatarUrl: '',
+      bloodGroup: '',
+      mentorName: '',
+      mentorPhone: '',
+      overallAttendance: 0,
+      academicYear: '',
     );
   }
 
@@ -1694,8 +1735,6 @@ class ParentController extends ChangeNotifier {
       status = 'Bus is waiting for departure';
     }
 
-    final movedText = movedKm != null ? '${movedKm.toStringAsFixed(2)} km covered' : 'Covered: --';
-    final leftText = remainingKmVal != null ? '${remainingKmVal.toStringAsFixed(2)} km left' : 'Left: --';
     // ETA only when server provides it (never fabricated, never 0 when missing).
     final eta = (transit.estimatedMinutes > 0) ? 'ETA ${transit.estimatedMinutes} min' : 'ETA unavailable';
     NotificationService().showBusTripProgressNotification(
@@ -2624,47 +2663,10 @@ class ParentController extends ChangeNotifier {
 
   void _initMockData() {
     // 1. Linked Children (School Configuration)
-    _children.addAll([
-      const ChildProfile(
-        id: 'child_1',
-        name: 'Aarav Boora',
-        rollNumber: '14',
-        program: 'Class 10',
-        semester: 'Section A',
-        avatarUrl: 'preset:aarav',
-        bloodGroup: 'O+ve',
-        mentorName: 'Mrs. Sunita Sharma (Class Teacher)',
-        mentorPhone: '+91 98450 12345',
-        overallAttendance: 94.6,
-        academicYear: '2026 - 2027',
-      ),
-      const ChildProfile(
-        id: 'child_2',
-        name: 'Ananya Boora',
-        rollNumber: '22',
-        program: 'Class 7',
-        semester: 'Section B',
-        avatarUrl: 'preset:ananya',
-        bloodGroup: 'B+ve',
-        mentorName: 'Mrs. Kavita Reddy (Class Teacher)',
-        mentorPhone: '+91 98450 67890',
-        overallAttendance: 91.2,
-        academicYear: '2026 - 2027',
-      ),
-      const ChildProfile(
-        id: 'child_3',
-        name: 'Rohan Boora',
-        rollNumber: '08',
-        program: 'Class 4',
-        semester: 'Section C',
-        avatarUrl: 'preset:tech_boy',
-        bloodGroup: 'A+ve',
-        mentorName: 'Mrs. Meera Roy (Class Teacher)',
-        mentorPhone: '+91 98450 44556',
-        overallAttendance: 96.4,
-        academicYear: '2026 - 2027',
-      ),
-    ]);
+    // NOTE: Mock children are NOT seeded here. Children come from the
+    // server/cache only, so the dashboard never briefly shows placeholder
+    // children that disappear after sync (fixes the 3->1 flicker).
+    // Mock schedules/subjects/etc. below are retained for demo/offline dev.
 
     // 2. Child 1 Classes Today (Class 10 School Routine)
     _childTodayClasses['child_1'] = [

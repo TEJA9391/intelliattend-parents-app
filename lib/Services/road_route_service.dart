@@ -41,6 +41,7 @@ class RoadRouteService {
   LatLng? _lastStart;
   LatLng? _lastFetchedBus;
   DateTime? _lastFetchAt;
+  String? _lastTripId;
   bool _isFetching = false;
   List<LatLng> _cachedRoute = const <LatLng>[];
 
@@ -84,6 +85,7 @@ class RoadRouteService {
     _lastStart = null;
     _lastFetchedBus = null;
     _lastFetchAt = null;
+    _lastTripId = null;
     _isFetching = false;
     _cachedRoute = const <LatLng>[];
   }
@@ -94,12 +96,28 @@ class RoadRouteService {
   ///
   /// Returns an empty list if [animatedBus] is within [minDisplayMeters] of
   /// [start], preventing noisy stationary GPS trails.
+  ///
+  /// When [isMoving] is true the returned road line always ends exactly at
+  /// the moving bus ([animatedBus]): cached OSRM geometry beyond the bus is
+  /// trimmed and a short final segment reaches the puck when the bus has
+  /// moved past the last fetched OSRM target. When halted, the cached road
+  /// line is returned unchanged so it stays on screen. Passing a new
+  /// [tripId] discards the previous trip's cached line.
   List<LatLng> getRouteOrFallback(
     LatLng start,
     LatLng animatedBus, {
     LatLng? targetBus,
     VoidCallback? onUpdated,
+    String? tripId,
+    bool isMoving = false,
   }) {
+    // A new trip must never inherit the previous trip's cached road line.
+    if (tripId != null && tripId.isNotEmpty) {
+      if (_lastTripId != null && _lastTripId != tripId) {
+        reset();
+      }
+      _lastTripId = tripId;
+    }
     final liveTarget = targetBus ?? animatedBus;
     final metersFromStart = approxMetersBetween(start, animatedBus);
     final targetMetersFromStart = approxMetersBetween(start, liveTarget);
@@ -123,29 +141,45 @@ class RoadRouteService {
     final cooldownElapsed = _lastFetchAt == null ||
         DateTime.now().difference(_lastFetchAt!) >= minFetchInterval;
 
-    if (!_isFetching &&
-        (startMoved ||
-            _cachedRoute.isEmpty ||
-            (busMovedEnough && cooldownElapsed))) {
+    // Throttle retries as well: while OSRM is failing/offline the fallback
+    // must stay a clean [start, bus] line instead of refetching on every
+    // rebuild. A moved start (new pickup/trip origin) refetches immediately.
+    final needsFetch = startMoved || _cachedRoute.isEmpty || busMovedEnough;
+    if (!_isFetching && needsFetch && (startMoved || cooldownElapsed)) {
       _triggerOsrmFetch(start, liveTarget, onUpdated: onUpdated);
     }
 
     if (_cachedRoute.length >= 2 && !startMoved) {
-      // Only extend the cached road geometry if the bus has traveled past the
-      // cached target; avoids backtracking while tweening toward liveTarget.
-      final distCachedToAnimated =
-          approxMetersBetween(_cachedRoute.last, animatedBus);
-      if (_lastFetchedBus != null &&
-          approxMetersBetween(start, animatedBus) >
-              approxMetersBetween(start, _lastFetchedBus!) &&
-          distCachedToAnimated > 5.0) {
-        return <LatLng>[..._cachedRoute, animatedBus];
-      }
-      return _cachedRoute;
+      if (!isMoving) return _cachedRoute;
+      return _endAtBus(_cachedRoute, animatedBus);
     }
 
     // Clean 2-point fallback while OSRM resolves or device is offline.
     return <LatLng>[start, animatedBus];
+  }
+
+  /// Returns [route] trimmed/extended so it ends exactly at the moving
+  /// [bus]: points past the bus are dropped (no overshoot or backtracking
+  /// over the puck) and the final segment connects the road geometry to
+  /// the bus when it has travelled beyond the last fetched OSRM target.
+  static List<LatLng> _endAtBus(List<LatLng> route, LatLng bus) {
+    var closestIndex = 0;
+    var closestMeters = double.infinity;
+    for (var i = 0; i < route.length; i++) {
+      final meters = approxMetersBetween(route[i], bus);
+      if (meters < closestMeters) {
+        closestMeters = meters;
+        closestIndex = i;
+      }
+    }
+    final kept = route.sublist(0, closestIndex + 1);
+    if (kept.length >= 2 && closestMeters <= 2.0) {
+      return <LatLng>[...kept.sublist(0, kept.length - 1), bus];
+    }
+    if (kept.length == 1) {
+      return <LatLng>[kept.first, bus];
+    }
+    return <LatLng>[...kept, bus];
   }
 
   void _triggerOsrmFetch(
@@ -159,6 +193,24 @@ class RoadRouteService {
     _lastFetchAt = DateTime.now();
 
     unawaited(_fetchAndCache(start, bus, onUpdated: onUpdated));
+  }
+
+  /// Fetches a road route between [start] and [end] without touching the
+  /// live-tracking cache. Returns the parsed polyline or an empty list on
+  /// failure. Useful for planned routes (pickup -> destination).
+  Future<List<LatLng>> fetchRouteBetween(LatLng start, LatLng end) async {
+    try {
+      final url = 'https://router.project-osrm.org/route/v1/driving/'
+          '${start.longitude},${start.latitude};'
+          '${end.longitude},${end.latitude}'
+          '?overview=full&geometries=geojson';
+      final response = await _dio.get<dynamic>(url);
+      final parsed = parseOsrmGeoJson(response.data);
+      return parsed.length >= 2 ? parsed : const <LatLng>[];
+    } catch (e) {
+      debugPrint('[RoadRouteService] fetchRouteBetween fallback: $e');
+      return const <LatLng>[];
+    }
   }
 
   Future<void> _fetchAndCache(

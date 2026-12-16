@@ -50,6 +50,74 @@ LatLng? resolvePickupSpot(StudentBusTransit transit) {
   return null;
 }
 
+/// Resolves the canonical destination spot for a live bus trip, ignoring `(0, 0)`.
+/// Dest coordinates come from the server or the local fallback (campus/home).
+LatLng? resolveDestinationSpot(StudentBusTransit transit) {
+  final lat = transit.destLat;
+  final lng = transit.destLng;
+  if (lat.abs() > 0.0001 || lng.abs() > 0.0001) {
+    return LatLng(lat, lng);
+  }
+  return null;
+}
+
+/// Destination marker (red Google Maps-style pin) with a campus/home label.
+class GoogleDestinationMarker extends StatelessWidget {
+  final String label;
+  final double size;
+
+  const GoogleDestinationMarker({
+    super.key,
+    required this.label,
+    this.size = 30,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.92),
+            borderRadius: BorderRadius.circular(8),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.18),
+                blurRadius: 4,
+                offset: const Offset(0, 1),
+              ),
+            ],
+          ),
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 9.5,
+              fontWeight: FontWeight.w800,
+              color: Color(0xFF1F2937),
+            ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        Icon(
+          Icons.location_pin,
+          color: const Color(0xFFEA4335),
+          size: size,
+          shadows: [
+            Shadow(
+              color: Colors.black.withValues(alpha: 0.25),
+              blurRadius: 4,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 /// Google Maps-style blue road casing + inner stroke rendered beneath markers.
 List<Polyline> buildGoogleRoadPolylines(List<LatLng> points) {
   if (points.length < 2) return const <Polyline>[];
@@ -403,6 +471,127 @@ class _BusFreshnessBadgeState extends State<BusFreshnessBadge> {
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
       ),
+    );
+  }
+}
+
+
+double _haversineMeters(double lat1, double lng1, double lat2, double lng2) {
+  const earthR = 6371000.0;
+  final dLat = (lat2 - lat1) * pi / 180;
+  final dLng = (lng2 - lng1) * pi / 180;
+  final a = sin(dLat / 2) * sin(dLat / 2) +
+      cos(lat1 * pi / 180) * cos(lat2 * pi / 180) * sin(dLng / 2) * sin(dLng / 2);
+  return earthR * 2 * atan2(sqrt(a), sqrt(1 - a));
+}
+
+/// Track distance in km from counted GPS segments (>= 15 m steps only, so
+/// stationary jitter doesn't inflate it). Null when no real track exists.
+double? _trackDistanceKm(StudentBusTransit transit) {
+  final pts = transit.serverRoutePoints;
+  if (pts.length < 2) return null;
+  var total = 0.0;
+  var last = pts.first;
+  for (final p in pts.skip(1)) {
+    if (p.length < 2) continue;
+    final d = _haversineMeters(last[0], last[1], p[0], p[1]);
+    if (d >= 15) {
+      total += d;
+      last = p;
+    }
+  }
+  return total > 0 ? total / 1000 : null;
+}
+
+/// Real distance (km): server field, else straight pickup->live-bus
+/// distance, else GPS-track distance.
+double? derivedDistanceKm(StudentBusTransit transit) {
+  if (transit.distanceKm != null) return transit.distanceKm;
+  if (transit.isServerStream && transit.hasValidGps) {
+    final pickup = resolvePickupSpot(transit);
+    if (pickup != null) {
+      final pos = transit.liveBusPosition;
+      return _haversineMeters(
+              pickup.latitude, pickup.longitude, pos.$1, pos.$2) /
+          1000;
+    }
+  }
+  return _trackDistanceKm(transit);
+}
+
+/// Real elapsed seconds: server field, else boardedAt -> reachedAt/now.
+double? derivedElapsedSec(StudentBusTransit transit) {
+  if (transit.elapsedSec != null) return transit.elapsedSec;
+  if (!transit.isServerStream && !transit.hasExplicitBoardedAt) return null;
+  final end = transit.reachedAt ?? DateTime.now();
+  final s = end.difference(transit.boardedAt).inSeconds;
+  return s >= 0 ? s.toDouble() : null;
+}
+
+/// TEMP demo splits/timeline (keep false in production).
+const bool kDemoTripData = false;
+
+/// Splits: server splits win. Otherwise derived from the real GPS track.
+List<TripSplit> derivedTripSplits(StudentBusTransit transit) {
+  if (transit.splits != null && transit.splits!.isNotEmpty) {
+    return transit.splits!;
+  }
+  if (kDemoTripData) {
+    const times = [128, 121, 134, 118, 126, 119, 131, 122, 124, 117, 129, 123];
+    return [
+      for (var i = 0; i < times.length; i++)
+        TripSplit(km: i + 1, timeSec: times[i].toDouble(), avgSpeedKph: 3600 / times[i]),
+    ];
+  }
+  final totalKm = _trackDistanceKm(transit);
+  final elapsed = derivedElapsedSec(transit);
+  if (totalKm == null || totalKm < 1 || elapsed == null || elapsed <= 0) {
+    return const [];
+  }
+  final perKmSec = elapsed / totalKm;
+  final completed = totalKm.floor();
+  if (perKmSec <= 0) return const [];
+  return [
+    for (var i = 1; i <= completed; i++)
+      TripSplit(km: i, timeSec: perKmSec, avgSpeedKph: 3600 / perKmSec),
+  ];
+}
+
+/// Strips a trailing "(lat, lng)" coordinate suffix from a pickup label.
+String cleanPickupName(String raw) {
+  final cleaned =
+      raw.replaceAll(RegExp(r'\s*\(-?\d+\.\d+,\s*-?\d+\.\d+\)\s*$'), '').trim();
+  return cleaned.isEmpty ? raw.trim() : cleaned;
+}
+
+/// Resolves the pickup place name (local clean fallback; no external API).
+Future<String> resolvePickupPlaceName(StudentBusTransit transit) async {
+  final base = cleanPickupName(transit.pickupLocation);
+  return base.isNotEmpty ? base : 'Pickup Stop';
+}
+
+/// Shows the pickup place name (cleaned), updating if transit changes.
+class PickupPlaceText extends StatelessWidget {
+  final StudentBusTransit transit;
+  final TextStyle? style;
+  final int? maxLines;
+
+  const PickupPlaceText({
+    super.key,
+    required this.transit,
+    this.style,
+    this.maxLines,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final base = cleanPickupName(transit.pickupLocation);
+    final fallback = base.isNotEmpty ? base : 'Pickup Stop';
+    return Text(
+      fallback,
+      style: style,
+      maxLines: maxLines,
+      overflow: TextOverflow.ellipsis,
     );
   }
 }

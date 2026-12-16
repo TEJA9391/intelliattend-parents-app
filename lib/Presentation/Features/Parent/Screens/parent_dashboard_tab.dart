@@ -33,6 +33,9 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
   static const double _kRefreshThreshold = 80.0;
   final ValueNotifier<double> _dragProgress = ValueNotifier<double>(0.0);
   final ValueNotifier<bool> _isRefreshing = ValueNotifier<bool>(false);
+  bool _hideLiveMapCard = false;
+  String? _lastActiveTripKey;
+  String? _autoSwitchedTripKey;
 
   @override
   void dispose() {
@@ -86,6 +89,18 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
     final child = controller.activeChild;
     final subjects = controller.subjects;
 
+    // Show loading/empty state until children are loaded (no mock placeholder).
+    if (controller.children.isEmpty) {
+      return Scaffold(
+        backgroundColor: isDark ? const Color(0xFF0F172A) : Colors.white,
+        body: Center(
+          child: controller.isLoading || !controller.childrenLoaded
+              ? const CircularProgressIndicator()
+              : const Text('No children linked'),
+        ),
+      );
+    }
+
     const paleGreenBar = Color(0xFFA3E635); // Pale green / Lime
     final topPadding = MediaQuery.paddingOf(context).top;
     final headerHeight = topPadding + 68.0;
@@ -106,45 +121,87 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
               const ChildSwitcherBar(),
 
               // 2. Enrolled Student Card (Normal Time) OR Zomato-style Live Map (When on Bus via RFID Tap)
-              RepaintBoundary(
-                child: AnimatedCrossFade(
-                  duration: const Duration(milliseconds: 320),
-                  firstCurve: Curves.easeOutCubic,
-                  secondCurve: Curves.easeInCubic,
-                  crossFadeState: (controller.isChildOnBus && controller.activeChildTransit != null)
-                      ? CrossFadeState.showSecond
-                      : CrossFadeState.showFirst,
-                  firstChild: StudentAcademicCard(
-                    child: child,
-                    transit: controller.activeChildTransit,
-                    onRfidBusTap: () {
-                      unawaited(controller.fetchChildTransit(child.id));
-                      if (!controller.isChildIdOnBus(child.id)) {
-                        _showBusOfflineSheet(
-                          context,
-                          child,
-                          controller,
-                        );
-                      }
-                    },
-                  ),
-                  secondChild: controller.activeChildTransit != null
-                      ? ZomatoBusTrackingCard(
-                          child: child,
-                          transit: controller.activeChildTransit!,
-                          onDeboardTap: () {
-                            final active = controller.activeChildTransit;
-                            if (active != null &&
-                                active.isServerStream &&
-                                !active.isReached) {
-                              unawaited(controller.fetchChildTransit(child.id));
-                              return;
-                            }
-                            controller.tapRfidDeboardBus(child.id);
-                          },
-                        )
-                      : const SizedBox.shrink(),
-                ),
+              Builder(
+                builder: (context) {
+                  // Bus started for another child: switch to that child so
+                  // the live map shows on open/resume (once per trip).
+                  final busChildId = controller.onBusChildId;
+                  if (busChildId != null &&
+                      busChildId != controller.activeChildId) {
+                    final key =
+                        '${busChildId}_${controller.childTransit(busChildId)?.tripId ?? ''}';
+                    if (_autoSwitchedTripKey != key) {
+                      _autoSwitchedTripKey = key;
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted) controller.switchChild(busChildId);
+                      });
+                    }
+                  }
+                  final activeTransit = controller.activeChildTransit;
+                  final isOnBus = controller.isChildOnBus && activeTransit != null;
+                  final tripKey = isOnBus
+                      ? '${child.id}_${activeTransit.tripId ?? ''}'
+                      : null;
+                  if (!isOnBus) {
+                    _hideLiveMapCard = false;
+                    _lastActiveTripKey = null;
+                  } else if (_lastActiveTripKey != tripKey) {
+                    _lastActiveTripKey = tripKey;
+                    _hideLiveMapCard = false;
+                  }
+                  final showLiveMap = isOnBus && !_hideLiveMapCard;
+
+                  return RepaintBoundary(
+                    child: AnimatedCrossFade(
+                      duration: const Duration(milliseconds: 320),
+                      firstCurve: Curves.easeOutCubic,
+                      secondCurve: Curves.easeInCubic,
+                      crossFadeState: showLiveMap
+                          ? CrossFadeState.showSecond
+                          : CrossFadeState.showFirst,
+                      firstChild: StudentAcademicCard(
+                        child: child,
+                        transit: activeTransit,
+                        onSingleTapWhenOnBus: () {
+                          HapticFeedback.selectionClick();
+                          setState(() => _hideLiveMapCard = false);
+                        },
+                        onRfidBusTap: () {
+                          unawaited(controller.fetchChildTransit(child.id));
+                          if (controller.isChildIdOnBus(child.id)) {
+                            setState(() => _hideLiveMapCard = false);
+                          } else {
+                            _showBusOfflineSheet(
+                              context,
+                              child,
+                              controller,
+                            );
+                          }
+                        },
+                      ),
+                      secondChild: activeTransit != null
+                          ? ZomatoBusTrackingCard(
+                              child: child,
+                              transit: activeTransit,
+                              onDoubleTapExitMap: () {
+                                HapticFeedback.lightImpact();
+                                setState(() => _hideLiveMapCard = true);
+                              },
+                              onDeboardTap: () {
+                                final active = controller.activeChildTransit;
+                                if (active != null &&
+                                    active.isServerStream &&
+                                    !active.isReached) {
+                                  unawaited(controller.fetchChildTransit(child.id));
+                                  return;
+                                }
+                                controller.tapRfidDeboardBus(child.id);
+                              },
+                            )
+                          : const SizedBox.shrink(),
+                    ),
+                  );
+                },
               ),
 
               // 3. Quick Action Buttons (Academic Essentials)
@@ -158,6 +215,7 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                       label: 'Apply Leave',
                       color: const Color(0xFF2DD4BF),
                       onTap: () {
+                        HapticFeedback.selectionClick();
                         final ctrl = context.read<ParentController>();
                         Navigator.of(context).push(
                           MaterialPageRoute(

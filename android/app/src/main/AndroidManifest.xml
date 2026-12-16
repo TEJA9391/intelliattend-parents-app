@@ -63,6 +63,24 @@
                 <category android:name="android.intent.category.BROWSABLE"/>
                 <data android:scheme="https" android:host="intelliattend.com" android:pathPrefix="/payment-callback"/>
             </intent-filter>
+            <!-- Shared trip links (prepared for website phase):
+                 intelliattend://trip/<id> opens the app today;
+                 https://intelliattend.app/trip/<id> will open the app when
+                 installed (App Links verification once the website hosts
+                 assetlinks.json) and the website otherwise. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="intelliattend" android:host="trip"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="intelliattend.app" android:pathPrefix="/trip/"/>
+                <data android:scheme="https" android:host="www.intelliattend.app" android:pathPrefix="/trip/"/>
+            </intent-filter>
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

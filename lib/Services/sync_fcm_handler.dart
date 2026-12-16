@@ -48,6 +48,7 @@ Future<void> _showParentBackgroundAlert(
       .trim()
       .toLowerCase();
   if (type == 'bus_transit_update') {
+    SyncFcmHandler.notifyTransitPayloadOnly(studentId, data);
     final stageKey = (data['stage'] ??
             data['status'] ??
             data['direction'] ??
@@ -245,6 +246,7 @@ class SyncFcmHandler {
   static final StreamController<String> _transitTapController =
       StreamController<String>.broadcast();
   static String? _pendingTransitChildId;
+  static final Map<String, Map<String, dynamic>> _cachedTransitPayloads = {};
   static final Map<String, DateTime> _recentTransitClaims = {};
 
   static Stream<Map<String, dynamic>> get parentEvents =>
@@ -271,13 +273,33 @@ class SyncFcmHandler {
     return true;
   }
 
-  static void notifyTransitTap(String childId) {
+  static void notifyTransitPayloadOnly(
+    String childId,
+    Map<String, dynamic> payload,
+  ) {
+    final clean = childId.trim();
+    if (clean.isNotEmpty && payload.isNotEmpty) {
+      _cachedTransitPayloads[clean] = Map<String, dynamic>.from(payload);
+    }
+  }
+
+  static void notifyTransitTap(
+    String childId, {
+    Map<String, dynamic>? payload,
+  }) {
     final clean = childId.trim();
     if (clean.isEmpty) return;
+    if (payload != null && payload.isNotEmpty) {
+      _cachedTransitPayloads[clean] = Map<String, dynamic>.from(payload);
+    }
     _pendingTransitChildId = clean;
     if (!_transitTapController.isClosed) {
       _transitTapController.add(clean);
     }
+  }
+
+  static Map<String, dynamic>? consumeTransitPayload(String childId) {
+    return _cachedTransitPayloads.remove(childId.trim());
   }
 
   /// Immediately registers the current device FCM token after login.
@@ -393,7 +415,12 @@ class SyncFcmHandler {
           final studentId =
               (initialMessage.data['student_id'] ?? initialMessage.data['child_id'] ?? '')
                   .toString();
-          if (studentId.isNotEmpty) notifyTransitTap(studentId);
+          if (studentId.isNotEmpty) {
+            notifyTransitTap(
+              studentId,
+              payload: Map<String, dynamic>.from(initialMessage.data),
+            );
+          }
         }
       }
     }
@@ -413,7 +440,12 @@ class SyncFcmHandler {
           final studentId =
               (message.data['student_id'] ?? message.data['child_id'] ?? '')
                   .toString();
-          if (studentId.isNotEmpty) notifyTransitTap(studentId);
+          if (studentId.isNotEmpty) {
+            notifyTransitTap(
+              studentId,
+              payload: Map<String, dynamic>.from(message.data),
+            );
+          }
         }
       }
     });

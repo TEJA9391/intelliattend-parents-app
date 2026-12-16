@@ -2,6 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -35,6 +36,7 @@ class BusTripLiveScreen extends StatefulWidget {
 
 class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
   late StudentBusTransit _transit;
+  late final MapController _mapController;
 
   // Accumulated pull-down distance at the top of the card list. Opening the
   // old fullscreen map requires a continuous pull beyond the threshold.
@@ -46,6 +48,13 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
   void initState() {
     super.initState();
     _transit = widget.initialTransit;
+    _mapController = MapController();
+  }
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
   }
 
   /// Pull down a little more (or tap expand) -> previous full-screen map
@@ -74,25 +83,20 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
 
   Future<void> _shareTrip(StudentBusTransit transit) async {
     HapticFeedback.selectionClick();
-    final speedLabel = transit.isServerStream
-        ? (transit.isVehicleMoving
-            ? 'Moving • ${transit.currentSpeed.toStringAsFixed(0)} km/h'
-            : 'Halted • ${transit.currentSpeed.toStringAsFixed(0)} km/h')
-        : 'In transit';
-    final lines = <String>[
-      '${transit.busNumber} • ${_isReached ? 'Trip Completed' : 'Live'}',
-      if (widget.child.name.trim().isNotEmpty) 'Student: ${widget.child.name}',
-      if (transit.pickupLocation.trim().isNotEmpty)
-        'Pickup: ${transit.pickupLocation}',
-      'Boarded: ${_transit.boardedAt.toLocal().toString().substring(11, 16)}',
-      'Status: $speedLabel',
-      'Distance: ${transit.distanceKm == null ? '--' : '${transit.distanceKm!.toStringAsFixed(1)} KM'}',
-      if (transit.hasValidGps)
-        'Bus location: ${transit.currentLat}, ${transit.currentLng}',
-      if (transit.driverName.trim().isNotEmpty)
-        'Driver: ${transit.driverName}',
-    ];
-    final text = lines.join('\n');
+    // One-line share message. The link opens our app when installed and
+    // the website (trip page) otherwise — never Google Maps.
+    final cleanedBus = transit.busNumber.split('(').first.trim();
+    final place = await resolvePickupPlaceName(transit);
+    final student = widget.child.name.trim();
+    final sharePath = (transit.sharePath ?? '').trim().isNotEmpty
+        ? transit.sharePath!.trim()
+        : ((transit.tripId ?? '').trim().isNotEmpty
+            ? '/trip/${transit.tripId}${(transit.shareToken ?? '').trim().isNotEmpty ? '.${transit.shareToken!.trim()}' : ''}'
+            : null);
+    final link = sharePath == null ? null : 'https://intelliattend.app$sharePath';
+    final text = link == null
+        ? '$cleanedBus live tracking'
+        : '$cleanedBus live tracking${student.isNotEmpty ? ' ($student, started from $place)' : ' (started from $place)'}: $link';
     try {
       await SharePlus.instance.share(ShareParams(text: text));
     } catch (_) {
@@ -113,25 +117,8 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
     if (latest != null) _transit = latest;
   }
 
-  bool get _isReached => _transit.isReached;
-  String get _title => _isReached
-      ? 'Trip Completed'
-      : '${_transit.busNumber} • Live';
 
-  String get _locationLine =>
-      _transit.pickupLocation.trim().isNotEmpty
-          ? _transit.pickupLocation
-          : (_transit.routeName.trim().isNotEmpty ? _transit.routeName : 'Live tracking');
 
-  String get _subline {
-    final start =
-        _transit.boardedAt.toLocal().toString().substring(11, 16);
-    if (_isReached && _transit.reachedAt != null) {
-      final end = _transit.reachedAt!.toLocal().toString().substring(11, 16);
-      return '$start – $end';
-    }
-    return '$start – now';
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -141,13 +128,12 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
     // Trip screen follows the app theme (light/dark).
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = isDark ? const Color(0xFF05080D) : AppTheme.bg(context);
-    final headerPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
     final headerMuted =
         isDark ? Colors.white54 : AppTheme.textSecondary(context);
 
-    // Placeholder until the server sends trip stats: "--" when absent.
-    final distanceLabel =
-        transit.distanceKm == null ? '--' : transit.distanceKm!.toStringAsFixed(1);
+    // Real distance when derivable from the GPS track; "--" until then.
+    final derivedKm = derivedDistanceKm(transit);
+    final distanceLabel = derivedKm == null ? '--' : derivedKm.toStringAsFixed(1);
 
     return Scaffold(
       backgroundColor: bg,
@@ -185,20 +171,43 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
               backgroundColor: bg,
               automaticallyImplyLeading: false,
               flexibleSpace: FlexibleSpaceBar(
-                collapseMode: CollapseMode.parallax,
+                // No parallax shift: map stays put while the header shrinks.
+                collapseMode: CollapseMode.none,
                 background: LayoutBuilder(
                   builder: (context, constraints) {
-                    final collapsed = constraints.maxHeight < 160;
+                    // FlexibleSpaceBar lays the background out at full
+                    // expanded size during collapse, so drive the blur from
+                    // FlexibleSpaceBarSettings extent (not constraints).
+                    final settings = context
+                        .dependOnInheritedWidgetOfExactType<
+                            FlexibleSpaceBarSettings>();
+                    final maxExtent = settings?.maxExtent ??
+                        MediaQuery.of(context).size.height * 0.45;
+                    final minExtent = settings?.minExtent ?? 80.0;
+                    final currentExtent =
+                        settings?.currentExtent ?? constraints.maxHeight;
+                    final collapsed = currentExtent < 160;
+                    // Apple-style collapse: map progressively blurs as the
+                    // header shrinks (frosted bar), instead of a solid box.
+                    final collapseT = maxExtent > minExtent
+                        ? ((maxExtent - currentExtent) /
+                                (maxExtent - minExtent))
+                            .clamp(0.0, 1.0)
+                        : 0.0;
                     return Stack(
                       fit: StackFit.expand,
                       children: [
                   DarkBusMap(
                     transit: transit,
                     isDark: true,
+                    mapController: _mapController,
+                    interactive: true,
                   ),
-                  // gradient fade into background
+                  // gradient fade into background (visual only: ignore touches
+                  // so map pan/zoom reaches the map below)
                   Positioned.fill(
-                    child: DecoratedBox(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
                       decoration: BoxDecoration(
                         gradient: LinearGradient(
                           begin: Alignment.topCenter,
@@ -212,12 +221,44 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                           stops: const [0.0, 0.4, 0.85, 1.0],
                         ),
                       ),
+                      ),
                     ),
                   ),
-                  // top buttons
-                  SafeArea(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  // Frosted blur over the map as the header collapses.
+                  if (collapseT > 0 && GlassCard.blurEnabled)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ClipRect(
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(
+                              sigmaX: 16 * collapseT,
+                              sigmaY: 16 * collapseT,
+                            ),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: bg.withValues(alpha: 0.65 * collapseT),
+                                border: Border(
+                                  bottom: BorderSide(
+                                    color: Colors.white
+                                        .withValues(alpha: 0.12 * collapseT),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  // top buttons (pinned to the very top of the header)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: SafeArea(
+                      bottom: false,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 8),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -241,24 +282,9 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                           ),
                         ],
                       ),
-                    ),
-                  ),
-                  // Condensed title shown only in the collapsed pinned bar.
-                  if (collapsed)
-                    Positioned(
-                      left: 68,
-                      right: 110,
-                      bottom: 12,
-                      child: Text(
-                        _title,
-                        style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: headerPrimary),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
+                  ),
                   // header over map (expanded only)
                   if (!collapsed)
                   Positioned(
@@ -275,14 +301,13 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                                 size: 14, color: Color(0xFF2DD4BF)),
                             const SizedBox(width: 4),
                             Expanded(
-                              child: Text(
-                                _locationLine,
+                              child: PickupPlaceText(
+                                transit: transit,
                                 style: TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w600,
                                     color: headerMuted),
                                 maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             // Blur is allowed only here (top buttons + this
@@ -313,14 +338,6 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                           ],
                         ),
                         const SizedBox(height: 4),
-                        Text(
-                          _title,
-                          style: TextStyle(
-                              fontSize: 26,
-                              fontWeight: FontWeight.w800,
-                              color: headerPrimary),
-                        ),
-                        const SizedBox(height: 4),
                         Row(
                           crossAxisAlignment: CrossAxisAlignment.end,
                           children: [
@@ -341,11 +358,6 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                                       color: headerMuted)),
                             ),
                           ],
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          _subline,
-                          style: TextStyle(fontSize: 12, color: headerMuted),
                         ),
                       ],
                     ),

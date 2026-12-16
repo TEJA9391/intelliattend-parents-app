@@ -61,5 +61,18 @@
 		<string>IntelliAttend Parent uses Face ID to unlock the app and protect your child's attendance, health and transport records.</string>
 		<key>ITSAppUsesNonExemptEncryption</key>
 		<false/>
+		<key>CFBundleURLTypes</key>
+		<array>
+			<dict>
+				<key>CFBundleTypeRole</key>
+				<string>Viewer</string>
+				<key>CFBundleURLName</key>
+				<string>com.intelliattend.parent.trip</string>
+				<key>CFBundleURLSchemes</key>
+				<array>
+					<string>intelliattend</string>
+				</array>
+			</dict>
+		</array>
 	</dict>
 </plist>

@@ -10,6 +10,8 @@ import '../../../../Services/websocket_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
+import '../Models/parent_models.dart';
+import '../Widgets/fullscreen_bus_map_view.dart';
 import 'parent_dashboard_tab.dart';
 import 'parent_attendance_tab.dart';
 import 'parent_chat_tab.dart';
@@ -32,14 +34,64 @@ class _ParentMainNavigationScreenState extends State<ParentMainNavigationScreen>
   DateTime? _lastBackPressTime;
   late final ParentController _parentController;
   StreamSubscription<String>? _transitTapSub;
+  bool _isFullscreenMapOpen = false;
 
-  void _openTransitForChild(String childId) {
+  Future<void> _openTransitForChild(String childId) async {
     if (!mounted) return;
     final cleanId = childId.trim();
     if (cleanId.isEmpty) return;
     _onTabChange(0);
     _parentController.switchChild(cleanId);
-    unawaited(_parentController.fetchChildTransit(cleanId));
+
+    final tappedPayload = SyncFcmHandler.consumeTransitPayload(cleanId);
+    if (tappedPayload != null) {
+      _parentController.applyTransitNotificationPayload(tappedPayload);
+    }
+
+    // Fetch latest server state, but if notification already carried active
+    // transit coordinates, still open the live map immediately.
+    await _parentController.fetchChildTransit(cleanId, notifyAlert: false);
+    if (!mounted || _isFullscreenMapOpen) return;
+
+    final transit =
+        _parentController.childTransit(cleanId) ?? _parentController.activeChildTransit;
+    if (transit == null || !transit.isOnBus) return;
+
+    final ChildProfile targetChild = _parentController.children.firstWhere(
+      (c) => c.id == cleanId,
+      orElse: () => _parentController.activeChild,
+    );
+
+    _isFullscreenMapOpen = true;
+    try {
+      await Navigator.of(context).push(
+        PageRouteBuilder(
+          pageBuilder: (ctx, animation, secondaryAnimation) {
+            return ChangeNotifierProvider.value(
+              value: _parentController,
+              child: FullscreenOnlyMapView(
+                child: targetChild,
+                initialTransit: transit,
+                onDeboardTap: () {
+                  final active = _parentController.childTransit(cleanId) ??
+                      _parentController.activeChildTransit;
+                  if (active != null && active.isServerStream && !active.isReached) {
+                    unawaited(_parentController.fetchChildTransit(cleanId));
+                    return;
+                  }
+                  _parentController.tapRfidDeboardBus(cleanId);
+                },
+              ),
+            );
+          },
+          transitionsBuilder: (ctx, animation, secondaryAnimation, child) {
+            return FadeTransition(opacity: animation, child: child);
+          },
+        ),
+      );
+    } finally {
+      _isFullscreenMapOpen = false;
+    }
   }
 
   void _onTabChange(int index, [int subTab = 0]) {

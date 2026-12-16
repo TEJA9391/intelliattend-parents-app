@@ -69,6 +69,27 @@ void main() {
       controller.dispose();
     });
 
+    test('onBusChildId finds the on-bus child when another child is active',
+        () {
+      final controller = ParentController();
+      addTearDown(controller.dispose);
+      // Active child is child_1 (default); bus trip is for child_2.
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_2',
+        'trip_id': 'trip_child2',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'bus_number': 'Bus #14',
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
+      expect(controller.activeChildId, isNot('child_2'));
+      expect(controller.onBusChildId, equals('child_2'));
+      expect(controller.onBusTransit?.tripId, equals('trip_child2'));
+    });
+
     test('StudentBusTransit.fromJson parses live non-Bangalore GPS & direction',
         () {
       final transit = StudentBusTransit.fromJson('child_1', {

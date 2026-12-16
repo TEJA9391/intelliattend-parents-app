@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../Models/parent_models.dart';
+import 'google_bus_map_markers.dart';
 
 /// "Trip Details" card: two-column grid of labeled metrics.
 class TripDetailsCard extends StatelessWidget {
@@ -30,15 +31,26 @@ class TripDetailsCard extends StatelessWidget {
     final textMuted = isDark ? Colors.white54 : const Color(0xFF64748B);
     final textPrimary = isDark ? Colors.white : const Color(0xFF0F172A);
 
+    // Real values derivable from the live GPS track/clock; server fields
+    // win when present. Trip Time / Max / Halted need server aggregation.
+    final distKm = derivedDistanceKm(transit);
+    final elapsedSec = derivedElapsedSec(transit);
+    final avgKph = transit.avgSpeedKph ??
+        ((distKm != null && elapsedSec != null && elapsedSec > 0)
+            ? distKm / (elapsedSec / 3600)
+            : null);
+    final stopsLabel = transit.stopsCount?.toString() ??
+        (transit.stops.isNotEmpty ? transit.stops.length.toString() : '--');
+
     final metrics = <_Metric>[
       _Metric('Trip Time', _fmtTime(transit.tripTimeSec), const Color(0xFFFBBF24)),
-      _Metric('Elapsed Time', _fmtTime(transit.elapsedSec), const Color(0xFFFBBF24)),
-      _Metric('Distance', '${_fmtNum(transit.distanceKm, decimals: 1)} KM', const Color(0xFF3B82F6)),
+      _Metric('Elapsed Time', _fmtTime(elapsedSec), const Color(0xFFFBBF24)),
+      _Metric('Distance', '${_fmtNum(distKm, decimals: 1)} KM', const Color(0xFF3B82F6)),
       _Metric('Current Speed', '${_fmtNum(transit.currentSpeed)} km/h', const Color(0xFF22D3EE)),
-      _Metric('Avg Speed', '${_fmtNum(transit.avgSpeedKph)} km/h', const Color(0xFF22D3EE)),
+      _Metric('Avg Speed', '${_fmtNum(avgKph)} km/h', const Color(0xFF22D3EE)),
       _Metric('Max Speed', '${_fmtNum(transit.maxSpeedKph)} km/h', const Color(0xFF22D3EE)),
       _Metric('Halted Time', _fmtTime(transit.haltedTimeSec), const Color(0xFFEF4444)),
-      _Metric('Stops', transit.stopsCount?.toString() ?? '--', textPrimary),
+      _Metric('Stops', stopsLabel, textPrimary),
       _Metric('Boarded At',
           transit.boardedAt.toLocal().toString().substring(11, 16), textPrimary),
     ];

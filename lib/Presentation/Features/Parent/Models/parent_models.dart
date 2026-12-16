@@ -837,6 +837,10 @@ class StudentBusTransit {
   final int? stopsCount;
   final List<TripSplit>? splits;
   final List<TripTimelineEvent>? tripTimeline;
+
+  // Additive share-link fields from the server (null on old payloads).
+  final String? shareToken;
+  final String? sharePath;
   const StudentBusTransit({
     required this.childId,
     this.isOnBus = false,
@@ -888,6 +892,8 @@ class StudentBusTransit {
     this.stopsCount,
     this.splits,
     this.tripTimeline,
+    this.shareToken,
+    this.sharePath,
   });
 
   /// Parses naive UTC ISO strings as UTC or timezone-aware strings to local time.
@@ -1093,7 +1099,7 @@ class StudentBusTransit {
         (stopCoords.isNotEmpty ? stopCoords.first.lng : null) ??
         (parsedRoutePoints.isNotEmpty ? parsedRoutePoints.first[1] : null);
 
-    final parsedDestLat = dbl(
+    var parsedDestLat = dbl(
       json['dest_lat'] ??
           destLocMap['lat'] ??
           destLocMap['latitude'] ??
@@ -1102,7 +1108,7 @@ class StudentBusTransit {
           ? stopCoords.last.lat!
           : (parsedRoutePoints.length >= 2 ? parsedRoutePoints.last[0] : 0.0),
     );
-    final parsedDestLng = dbl(
+    var parsedDestLng = dbl(
       json['dest_lng'] ??
           destLocMap['lng'] ??
           destLocMap['lon'] ??
@@ -1112,6 +1118,25 @@ class StudentBusTransit {
           ? stopCoords.last.lng!
           : (parsedRoutePoints.length >= 2 ? parsedRoutePoints.last[1] : 0.0),
     );
+
+    // Fallback destination when server doesn't provide one (G4: no route/stops coords).
+    // Test/default coords (Nandyal): home = Vadhan IT present location, campus = Sri Chaitanya School CBSE.
+    const campusLat = 15.4812341; // Sri Chaitanya School CBSE, Nandyal (Railway Station Rd)
+    const campusLng = 78.4746565;
+    const homeLat = 15.46513145; // Vadhan IT / present home-side location
+    const homeLng = 78.45345472;
+    final hasDest = parsedDestLat.abs() > 0.0001 || parsedDestLng.abs() > 0.0001;
+    if (!hasDest) {
+      if (destType == TransitDestinationType.school) {
+        // Boarding from home side -> going to campus.
+        parsedDestLat = campusLat;
+        parsedDestLng = campusLng;
+      } else {
+        // Boarding from campus -> going home.
+        parsedDestLat = homeLat;
+        parsedDestLng = homeLng;
+      }
+    }
 
     final resolvedCurrentLat = parsedCurrentLat != 0.0
         ? parsedCurrentLat
@@ -1230,6 +1255,8 @@ class StudentBusTransit {
       stopsCount: _nullableInt(json['stops_count'] ?? json['stops'] ?? tripMap['stops_count']),
       splits: _nullableList(json['splits'] ?? tripMap['splits'], TripSplit.fromJson),
       tripTimeline: _nullableList(json['trip_timeline'] ?? json['timeline'] ?? tripMap['trip_timeline'], TripTimelineEvent.fromJson),
+      shareToken: (json['share_token'] ?? tripMap['share_token'])?.toString(),
+      sharePath: (json['share_path'] ?? tripMap['share_path'])?.toString(),
       progressFraction:
           dbl(json['progress_fraction'] ?? tripMap['progress_fraction'], 0.0),
       stops: stops,
@@ -1469,6 +1496,8 @@ class StudentBusTransit {
     int? stopsCount,
     List<TripSplit>? splits,
     List<TripTimelineEvent>? tripTimeline,
+    String? shareToken,
+    String? sharePath,
   }) {
     return StudentBusTransit(
       childId: childId,
@@ -1521,6 +1550,8 @@ class StudentBusTransit {
       stopsCount: stopsCount ?? this.stopsCount,
       splits: splits ?? this.splits,
       tripTimeline: tripTimeline ?? this.tripTimeline,
+      shareToken: shareToken ?? this.shareToken,
+      sharePath: sharePath ?? this.sharePath,
     );
   }
 
@@ -1643,6 +1674,8 @@ class StudentBusTransit {
       recentEvents: recentEvents.isNotEmpty ? recentEvents : previous.recentEvents,
       lastSeq: lastSeq ?? previous.lastSeq,
       runId: (runId?.isNotEmpty == true) ? runId : previous.runId,
+      shareToken: shareToken ?? previous.shareToken,
+      sharePath: sharePath ?? previous.sharePath,
       heading: heading ?? previous.heading,
       busOnline: busOnline,
       busLastSeenAt: busLastSeenAt ?? previous.busLastSeenAt,

@@ -74,13 +74,10 @@ object EtaNotification {
             "$title · $eta"
         }
 
-        val collapsed = RemoteViews(context.packageName, R.layout.notification_eta_collapsed).apply {
-            setTextViewText(R.id.eta_collapsed_status, statusText)
-            setTextViewText(R.id.eta_collapsed_subtitle, collapsedTitle)
-            setImageViewBitmap(R.id.eta_progress_image, bitmap)
-        }
-
-        val expanded = RemoteViews(context.packageName, R.layout.notification_eta).apply {
+        // Show the SAME full ETA card in collapsed and expanded states so the
+        // lock screen/shade always shows the designed card (green ETA, driver,
+        // call button, progress bar) — identical to the in-app card.
+        val card = RemoteViews(context.packageName, R.layout.notification_eta).apply {
             setTextViewText(R.id.eta_status, statusText)
             setTextViewText(R.id.eta_subtitle, title)
             setTextViewText(R.id.eta_time, etaLabel)
@@ -114,7 +111,7 @@ object EtaNotification {
                 dialIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            expanded.setOnClickPendingIntent(R.id.eta_call, dialPending)
+            card.setOnClickPendingIntent(R.id.eta_call, dialPending)
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -130,8 +127,8 @@ object EtaNotification {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             // No DecoratedCustomViewStyle: our RemoteViews carry their own
             // background. Decorated style double-draws (box-inside-box).
-            .setCustomContentView(collapsed)
-            .setCustomBigContentView(expanded)
+            .setCustomContentView(card)
+            .setCustomBigContentView(card)
 
         if (completed) {
             // alert once on completion, then auto-clear after 10 minutes

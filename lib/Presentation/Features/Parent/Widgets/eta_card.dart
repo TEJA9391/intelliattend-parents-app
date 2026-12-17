@@ -88,8 +88,6 @@ class EtaCard extends StatelessWidget {
               ],
             ],
           ),
-          const SizedBox(height: 14),
-          _ProgressBar(progress: status.progress),
         ],
       ),
     );
@@ -212,96 +210,6 @@ class _CallButton extends StatelessWidget {
           child: Icon(Icons.call_rounded, color: Color(0xFF35F26F), size: 22),
         ),
       ),
-    );
-  }
-}
-
-class _ProgressBar extends StatelessWidget {
-  final double progress; // 0..1
-  const _ProgressBar({required this.progress});
-
-  @override
-  Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: progress.clamp(0.0, 1.0)),
-      duration: const Duration(milliseconds: 900),
-      curve: Curves.easeOutCubic,
-      builder: (context, value, _) {
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final w = constraints.maxWidth;
-            final fillW = (w * value).clamp(0.0, w);
-            const barH = 10.0;
-            const busSize = 22.0;
-            final busLeft = (fillW - busSize / 2).clamp(0.0, w - busSize);
-            return SizedBox(
-              height: busSize,
-              child: Stack(
-                clipBehavior: Clip.none,
-                alignment: Alignment.centerLeft,
-                children: [
-                  // Track
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: (busSize - barH) / 2,
-                    child: Container(
-                      height: barH,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF2E2E2E),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  // Fill
-                  Positioned(
-                    left: 0,
-                    top: (busSize - barH) / 2,
-                    child: Container(
-                      width: fillW,
-                      height: barH,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF35F26F),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                  ),
-                  // Destination dot
-                  Positioned(
-                    right: 2,
-                    top: (busSize - 6) / 2,
-                    child: Container(
-                      width: 6,
-                      height: 6,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFB5B5B5),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                  ),
-                  // Bus icon at leading edge of fill
-                  Positioned(
-                    left: busLeft,
-                    top: 0,
-                    child: Container(
-                      width: busSize,
-                      height: busSize,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1A1A1A),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                            color: const Color(0xFFFFC107), width: 1.5),
-                      ),
-                      child: const Icon(Icons.directions_bus_rounded,
-                          size: 13, color: Color(0xFFFFC107)),
-                    ),
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
     );
   }
 }

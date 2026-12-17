@@ -37,8 +37,7 @@ class DarkBusMap extends StatefulWidget {
   State<DarkBusMap> createState() => _DarkBusMapState();
 }
 
-class _DarkBusMapState extends State<DarkBusMap>
-    with TickerProviderStateMixin {
+class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
   late final MapController _mapController;
   late final AnimationController _pulseController;
   late final Animation<double> _pulseAnimation;
@@ -46,6 +45,15 @@ class _DarkBusMapState extends State<DarkBusMap>
   LatLng? _animFromLoc;
   LatLng? _animToLoc;
   double _lastMovementBearing = 0;
+
+  // Stable planned route (origin -> destination). Fetched once per trip so
+  // the polyline never re-fetches or flickers on every bus update/frame.
+  String? _routeTripId;
+  LatLng? _routeStart;
+  LatLng? _routeEnd;
+  List<LatLng> _plannedRoute = const <LatLng>[];
+  bool _routeFetching = false;
+  DateTime? _lastCameraMoveAt;
 
   String get _token => (dotenv.env['MAPBOX_PUBLIC_TOKEN'] ?? '').trim();
 
@@ -85,6 +93,7 @@ class _DarkBusMapState extends State<DarkBusMap>
       _animFromLoc = loc;
       _animToLoc = loc;
     }
+    _ensurePlannedRoute(widget.transit);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && widget.transit.hasValidGps) {
         try {
@@ -97,6 +106,7 @@ class _DarkBusMapState extends State<DarkBusMap>
   @override
   void didUpdateWidget(covariant DarkBusMap oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _ensurePlannedRoute(widget.transit);
     if (!widget.transit.hasValidGps) return;
     if (widget.transit.heading != null) {
       _lastMovementBearing = ((widget.transit.heading! % 360) + 360) % 360;
@@ -118,14 +128,21 @@ class _DarkBusMapState extends State<DarkBusMap>
         milliseconds: widget.transit.updateIntervalMs.clamp(900, 3000),
       );
       _moveController.forward(from: 0);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        // Interactive (full-map) mode: user controls the camera; don't fight.
-        if (mounted && !widget.interactive) {
-          try {
-            _mapController.move(newLoc, _mapController.camera.zoom);
-          } catch (_) {}
-        }
-      });
+      // Throttle camera follow to <= once per 2s so the map does not jitter.
+      final now = DateTime.now();
+      final canMove = _lastCameraMoveAt == null ||
+          now.difference(_lastCameraMoveAt!) >= const Duration(seconds: 2);
+      if (canMove) {
+        _lastCameraMoveAt = now;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          // Interactive (full-map) mode: user controls the camera; don't fight.
+          if (mounted && !widget.interactive) {
+            try {
+              _mapController.move(newLoc, _mapController.camera.zoom);
+            } catch (_) {}
+          }
+        });
+      }
     }
   }
 
@@ -136,6 +153,37 @@ class _DarkBusMapState extends State<DarkBusMap>
     if (widget.mapController == null) _mapController.dispose();
     _pulseController.dispose();
     super.dispose();
+  }
+
+  /// Fetches the full origin -> destination road route once per trip.
+  /// The polyline is then static; only the bus puck animates along it.
+  void _ensurePlannedRoute(StudentBusTransit transit) {
+    final start = resolvePickupSpot(transit);
+    final end = resolveDestinationSpot(transit);
+    if (start == null || end == null) return;
+
+    final tripId = (transit.tripId ?? '').trim();
+    final startChanged = _routeStart == null ||
+        approxDegreeDistance(_routeStart!, start) > 0.0005;
+    final endChanged =
+        _routeEnd == null || approxDegreeDistance(_routeEnd!, end) > 0.0005;
+    final tripChanged = tripId.isNotEmpty && tripId != _routeTripId;
+    if (!startChanged && !endChanged && !tripChanged) return;
+
+    _routeStart = start;
+    _routeEnd = end;
+    _routeTripId = tripId.isNotEmpty ? tripId : null;
+    _plannedRoute = <LatLng>[start, end]; // immediate clean fallback
+    if (_routeFetching) return;
+    _routeFetching = true;
+    RoadRouteService.instance.fetchRouteBetween(start, end).then((pts) {
+      if (!mounted) return;
+      if (pts.length >= 2) {
+        setState(() => _plannedRoute = pts);
+      }
+    }).whenComplete(() {
+      _routeFetching = false;
+    });
   }
 
   LatLng? _currentAnimatedBusLoc() {
@@ -163,10 +211,14 @@ class _DarkBusMapState extends State<DarkBusMap>
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.gps_not_fixed_rounded, size: 28, color: Color(0xFF2DD4BF)),
+              Icon(Icons.gps_not_fixed_rounded,
+                  size: 28, color: Color(0xFF2DD4BF)),
               SizedBox(height: 6),
               Text('Waiting for bus GPS lock...',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.white70)),
+                  style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white70)),
             ],
           ),
         ),
@@ -182,18 +234,12 @@ class _DarkBusMapState extends State<DarkBusMap>
             animation: Listenable.merge([_pulseAnimation, _moveController]),
             builder: (context, _) {
               final animatedBusLoc = _currentAnimatedBusLoc() ?? busLoc;
-              final roadPoints = pickupPoint != null
-                  ? RoadRouteService.instance.getRouteOrFallback(
-                      pickupPoint,
-                      animatedBusLoc,
-                      targetBus: busLoc,
-                      tripId: widget.transit.tripId,
-                      isMoving: widget.transit.isVehicleMoving,
-                      onUpdated: () {
-                        if (mounted) setState(() {});
-                      },
-                    )
-                  : const <LatLng>[];
+              // Stable route: fetched once per trip, never per frame.
+              final roadPoints = _plannedRoute.length >= 2
+                  ? _plannedRoute
+                  : (pickupPoint != null
+                      ? <LatLng>[pickupPoint, busLoc]
+                      : const <LatLng>[]);
               return FlutterMap(
                 mapController: _mapController,
                 options: MapOptions(

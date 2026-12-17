@@ -45,6 +45,8 @@ class ParentController extends ChangeNotifier {
     _wsConnSubscription =
         WebSocketService().connectionState.listen(_handleWsConnectionState);
     _fcmSubscription = SyncFcmHandler.parentEvents.listen(_handleFcmEvent);
+    // Clear any notification left over from a previous process/session.
+    EtaNotificationBridge.instance.stop();
     _bootstrapLocalStorageAndSync();
   }
 
@@ -1223,6 +1225,12 @@ class ParentController extends ChangeNotifier {
   /// In-app ETA card state (active child). Updated by transit sync.
   final ValueNotifier<TripEtaViewData?> activeEtaCard =
       ValueNotifier<TripEtaViewData?>(null);
+  final Map<String, double> _etaProgressByChild = {};
+
+  /// Progress derived from live bus coordinates (0..1). Shared by the
+  /// in-app ETA card and the Android notification so both bars move together.
+  double etaProgressFor(String childId) => _etaProgressByChild[childId] ?? 0.0;
+
   double _lastEtaProgress = 0.0;
   String? _lastEtaTripId;
   Timer? _transitSimulationTimer;
@@ -1478,6 +1486,32 @@ class ParentController extends ChangeNotifier {
         incomingTransit.lastSeq != null &&
         (knownSeq == null || incomingTransit.lastSeq! > knownSeq)) {
       _lastLocationSeq[childId] = incomingTransit.lastSeq!;
+    }
+
+    // Distance-based stale-position guard: if the server does not provide a
+    // sequence number, ignore a coordinate that teleports the bus >150 m
+    // (stale /transit poll overwriting newer WS position -> visible back-and-forth).
+    if (previous != null &&
+        previous.isServerStream &&
+        previous.isOnBus &&
+        incomingTransit.isOnBus &&
+        !incomingTransit.isConfirmedArrival &&
+        sameTripAsPrevious &&
+        sameRunAsKnown &&
+        incomingTransit.lastSeq == null &&
+        previous.currentLat.abs() > 0.0001 &&
+        incomingTransit.currentLat.abs() > 0.0001) {
+      final hopKm = _haversineKm(previous.currentLat, previous.currentLng,
+          incomingTransit.currentLat, incomingTransit.currentLng);
+      if (hopKm > 0.15) {
+        incomingTransit = incomingTransit.copyWith(
+          currentLat: previous.currentLat,
+          currentLng: previous.currentLng,
+          currentSpeed: previous.currentSpeed,
+          isMoving: previous.isMoving,
+          heading: previous.heading,
+        );
+      }
     }
 
     if (incomingTransit.isOnBus) {
@@ -1737,6 +1771,8 @@ class ParentController extends ChangeNotifier {
     }
     if (progress > _lastEtaProgress) _lastEtaProgress = progress;
     if (confirmedEnd) progress = 1.0;
+
+    _etaProgressByChild[childId] = progress;
 
     final isHomeTrip = transit.destinationType == TransitDestinationType.home;
     final destLabel = isHomeTrip ? 'Home' : 'Campus';

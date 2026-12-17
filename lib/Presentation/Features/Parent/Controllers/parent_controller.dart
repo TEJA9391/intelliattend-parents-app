@@ -91,21 +91,25 @@ class ParentController extends ChangeNotifier {
       if (raw == null || raw.trim().isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
+      const legacyMockIds = {'child_1', 'child_2', 'child_3'};
       final loaded = decoded
           .whereType<Map>()
           .map((e) => ChildProfile.fromJson(Map<String, dynamic>.from(e)))
           .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+          .where((c) => !legacyMockIds.contains(c.id))
           .toList();
       if (loaded.isNotEmpty) {
         _children
           ..clear()
           ..addAll(loaded);
-        _hasServerChildren = true;
         _childrenLoaded = true;
         if (!_children.any((c) => c.id == _activeChildId)) {
           _activeChildId = _children.first.id;
         }
-        notifyListeners();
+      } else {
+        // No valid cached children; keep empty until server sync.
+        _children.clear();
+        _childrenLoaded = false;
       }
     } catch (e) {
       debugPrint('[ParentSync] Failed to load cached children: $e');

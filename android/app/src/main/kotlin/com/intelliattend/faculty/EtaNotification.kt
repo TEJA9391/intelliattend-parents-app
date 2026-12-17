@@ -64,14 +64,19 @@ object EtaNotification {
         val bitmap = getOrCreateBitmap()
         drawProgress(bitmap, p)
         val collapsedTitle = if (completed) {
-            "$title · $etaLabel"
+            title
         } else {
-            val eta = if (etaLabel == "--") "ETA unavailable" else "$etaLabel${if (etaSubLabel.isNotBlank()) " $etaSubLabel" else ""} away"
+            val eta = when {
+                etaLabel == "--" -> "ETA not available yet"
+                etaSubLabel.isNotBlank() -> "$etaLabel $etaSubLabel to arrival"
+                else -> "$etaLabel to arrival"
+            }
             "$title · $eta"
         }
 
         val collapsed = RemoteViews(context.packageName, R.layout.notification_eta_collapsed).apply {
-            setTextViewText(R.id.eta_collapsed_title, collapsedTitle)
+            setTextViewText(R.id.eta_collapsed_status, statusText)
+            setTextViewText(R.id.eta_collapsed_subtitle, collapsedTitle)
             setImageViewBitmap(R.id.eta_progress_image, bitmap)
         }
 
@@ -80,7 +85,7 @@ object EtaNotification {
             setTextViewText(R.id.eta_subtitle, title)
             setTextViewText(R.id.eta_time, etaLabel)
             setTextViewText(R.id.eta_time_sub, etaSubLabel)
-            setTextViewText(R.id.eta_caption, etaCaption.replace("\\n", "\n"))
+            setTextViewText(R.id.eta_caption, etaCaption.replace("\\n", " ").replace("\n", " ").trim())
             setTextViewText(R.id.eta_driver_name, driverName.ifBlank { "Driver" })
             val initial = (driverName.trim().firstOrNull() ?: 'D').uppercaseChar().toString()
             setTextViewText(R.id.eta_avatar, initial)
@@ -114,8 +119,8 @@ object EtaNotification {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_bus)
-            .setContentTitle(collapsedTitle)
-            .setContentText(statusText)
+            .setContentTitle(statusText)
+            .setContentText(collapsedTitle)
             .setOngoing(!completed)
             .setOnlyAlertOnce(true)
             .setAutoCancel(completed)
@@ -123,7 +128,8 @@ object EtaNotification {
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .setContentIntent(contentIntent)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+            // No DecoratedCustomViewStyle: our RemoteViews carry their own
+            // background. Decorated style double-draws (box-inside-box).
             .setCustomContentView(collapsed)
             .setCustomBigContentView(expanded)
 
@@ -161,48 +167,43 @@ object EtaNotification {
 
         val w = bitmap.width.toFloat()
         val h = bitmap.height.toFloat()
-        val barH = 14f
+        val barH = 12f
         val top = (h - barH) / 2f
         val radius = barH / 2f
-        val left = 8f
-        val right = w - 8f
+        val left = 10f
+        val right = w - 10f
         val trackRect = RectF(left, top, right, top + barH)
 
-        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#2E2E2E") }
+        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#333333") }
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#35F26F") }
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#B5B5B5") }
-        val busBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1A1A1A") }
-        val busBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFC107")
-            style = Paint.Style.STROKE
-            strokeWidth = 3f
-        }
-        val busIconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FFC107")
-            style = Paint.Style.FILL
-        }
 
         // Track
         canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
 
-        // Fill
-        val fillRight = left + (right - left) * (progressPercent / 100f)
-        val fillRect = RectF(left, top, fillRight.coerceAtLeast(left + radius), top + barH)
-        canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
+        // Fill (only when progress > 0)
+        val fillRight = left + (right - left) * (progressPercent.coerceIn(0, 100) / 100f)
+        if (progressPercent > 0) {
+            val fillRect = RectF(left, top, fillRight, top + barH)
+            canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
+        }
 
         // Destination dot (right end)
-        canvas.drawCircle(right - 6f, h / 2f, 5f, dotPaint)
+        canvas.drawCircle(right - 5f, h / 2f, 4f, dotPaint)
 
-        // Bus marker at leading edge
-        val busCx = fillRight.coerceIn(left + 18f, right - 18f)
+        // Bus marker: a clean filled yellow circle with a dark bus glyph.
+        // At 0% it sits at the very start — small, subtle, not a stray ring.
+        val busCx = if (progressPercent <= 0) left + 12f else fillRight.coerceIn(left + 12f, right - 12f)
         val busCy = h / 2f
-        val busR = 16f
-        canvas.drawCircle(busCx, busCy, busR, busBgPaint)
-        canvas.drawCircle(busCx, busCy, busR, busBorderPaint)
-        // simple bus glyph (rounded rect)
-        val busRect = RectF(busCx - 8f, busCy - 7f, busCx + 8f, busCy + 7f)
-        canvas.drawRoundRect(busRect, 3f, 3f, busIconPaint)
-        val winPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1A1A1A") }
-        canvas.drawRect(busCx - 6f, busCy - 4f, busCx + 6f, busCy + 0f, winPaint)
+        val busR = if (progressPercent <= 0) 11f else 13f
+        val busBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FFC107") }
+        val glyph = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1A1A1A") }
+        canvas.drawCircle(busCx, busCy, busR, busBg)
+        val gw = busR * 0.95f
+        val gh = busR * 0.85f
+        canvas.drawRoundRect(RectF(busCx - gw / 2, busCy - gh / 2, busCx + gw / 2, busCy + gh / 2), 2f, 2f, glyph)
+        // two small windows
+        canvas.drawRect(busCx - gw / 2 + 2f, busCy - gh / 2 + 2f, busCx - 1f, busCy - 1f, busBg)
+        canvas.drawRect(busCx + 1f, busCy - gh / 2 + 2f, busCx + gw / 2 - 2f, busCy - 1f, busBg)
     }
 }

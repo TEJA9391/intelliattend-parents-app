@@ -14,6 +14,8 @@ import '../../../../Core/Services/key_enrollment_service.dart';
 import '../../../../Data/Services/messaging_identity.dart';
 import '../../../../Services/faculty_service.dart';
 import '../../../../Services/notification_service.dart';
+import '../../../../Services/eta_notification_bridge.dart';
+import '../Models/trip_eta_status.dart';
 import '../../../../Services/parent_secure_storage.dart';
 import '../../../../Services/persistence_service.dart';
 import '../../../../Services/sync_fcm_handler.dart';
@@ -897,7 +899,7 @@ class ParentController extends ChangeNotifier {
   bool _childrenLoaded = false;
   bool get childrenLoaded => _childrenLoaded;
 
-  String _activeChildId = '';  // set when children load
+  String _activeChildId = ''; // set when children load
   String get activeChildId => _activeChildId;
 
   final List<ChildProfile> _children = [];
@@ -1213,6 +1215,12 @@ class ParentController extends ChangeNotifier {
 
   // Real-time Bus Transit Tracking
   final Map<String, StudentBusTransit> _childTransits = {};
+
+  /// In-app ETA card state (active child). Updated by transit sync.
+  final ValueNotifier<TripEtaViewData?> activeEtaCard =
+      ValueNotifier<TripEtaViewData?>(null);
+  double _lastEtaProgress = 0.0;
+  String? _lastEtaTripId;
   Timer? _transitSimulationTimer;
   Timer? _liveTransitPollTimer;
   Duration? _activePollInterval;
@@ -1247,6 +1255,7 @@ class ParentController extends ChangeNotifier {
     final id = onBusChildId;
     return id == null ? null : _childTransits[id];
   }
+
   bool get _isWsConnected =>
       _isWsConnectedOverride?.call() ?? WebSocketService().isConnected;
 
@@ -1265,7 +1274,8 @@ class ParentController extends ChangeNotifier {
       _handleFcmEvent(data);
 
   @visibleForTesting
-  void handleFcmEventForTest(Map<String, dynamic> data) => _handleFcmEvent(data);
+  void handleFcmEventForTest(Map<String, dynamic> data) =>
+      _handleFcmEvent(data);
 
   Future<void> fetchChildTransit(
     String childId, {
@@ -1405,8 +1415,8 @@ class ParentController extends ChangeNotifier {
             (incomingTransit.stage == TransitStage.boarded &&
                 previous != null &&
                 incomingTransit.hasExplicitBoardedAt &&
-                incomingTransit.boardedAt
-                    .isAfter(previous.boardedAt.add(const Duration(seconds: 1)))));
+                incomingTransit.boardedAt.isAfter(
+                    previous.boardedAt.add(const Duration(seconds: 1)))));
     if (incomingTransit.isConfirmedArrival) {
       _resetLocationSeqTracking(childId);
       _reboardResetPending.add(childId);
@@ -1468,7 +1478,9 @@ class ParentController extends ChangeNotifier {
 
     if (incomingTransit.isOnBus) {
       _unconfirmedOffBusCounts[childId] = 0;
-      if (incomingTransit.hasValidGps || previous == null || !previous.isOnBus) {
+      if (incomingTransit.hasValidGps ||
+          previous == null ||
+          !previous.isOnBus) {
         _lastLivePositionFixAt[childId] = _clock();
       }
     } else if (previous != null &&
@@ -1505,9 +1517,8 @@ class ParentController extends ChangeNotifier {
     var transit = (previous != null && previous.isServerStream)
         ? incomingTransit.mergeWithPrevious(previous)
         : incomingTransit;
-    final confirmedEnd = transit.isServerStream
-        ? transit.isConfirmedArrival
-        : transit.isReached;
+    final confirmedEnd =
+        transit.isServerStream ? transit.isConfirmedArrival : transit.isReached;
     if (confirmedEnd &&
         transit.reachedAt == null &&
         transit.deboardedAt == null) {
@@ -1592,8 +1603,7 @@ class ParentController extends ChangeNotifier {
               '${child.name} safely alighted from $busLabel at $destLabel.';
         } else if (transit.stage == TransitStage.approachingCampus) {
           alertTitle = 'Bus Approaching ${transit.destinationTitle}';
-          alertBody =
-              '${child.name}\'s bus ($busLabel) is nearing $destLabel.';
+          alertBody = '${child.name}\'s bus ($busLabel) is nearing $destLabel.';
         } else {
           alertTitle = 'Bus Started from $pickup';
           alertBody =
@@ -1652,7 +1662,8 @@ class ParentController extends ChangeNotifier {
     }
   }
 
-  static double _haversineKm(double lat1, double lng1, double lat2, double lng2) {
+  static double _haversineKm(
+      double lat1, double lng1, double lat2, double lng2) {
     const r = 6371.0;
     final dLat = (lat2 - lat1) * (pi / 180.0);
     final dLng = (lng2 - lng1) * (pi / 180.0);
@@ -1664,16 +1675,13 @@ class ParentController extends ChangeNotifier {
     return r * 2 * atan2(sqrt(a), sqrt(1 - a));
   }
 
-  void _updateBusTripProgressNotification(String childId, StudentBusTransit transit) {
+  void _updateBusTripProgressNotification(
+      String childId, StudentBusTransit transit) {
     final notifId = 7000 + childId.hashCode.abs() % 1000;
     final confirmedEnd =
         transit.isServerStream ? transit.isConfirmedArrival : transit.isReached;
-    if (!transit.isOnBus || confirmedEnd) {
-      NotificationService().cancelBusTripProgressNotification(notifId);
-      return;
-    }
 
-    // Uber-style: progress based on actual distance moved toward destination.
+    // Compute progress (0..1) from real movement.
     final startLat = transit.pickupLat;
     final startLng = transit.pickupLng;
     final destLat = transit.destLat;
@@ -1684,70 +1692,108 @@ class ParentController extends ChangeNotifier {
 
     double? totalKm = transit.distanceKm;
     if ((totalKm == null || totalKm <= 0) &&
-        startLat != null && startLng != null &&
-        destLat.abs() > 0.0001 || destLng.abs() > 0.0001) {
-      if (startLat != null && startLng != null) {
-        final d = _haversineKm(startLat, startLng, destLat, destLng);
-        if (d > 0.05) totalKm = d;
-      }
+        startLat != null &&
+        startLng != null &&
+        (destLat.abs() > 0.0001 || destLng.abs() > 0.0001)) {
+      final d = _haversineKm(startLat, startLng, destLat, destLng);
+      if (d > 0.05) totalKm = d;
     }
 
     double? movedKm;
     if (startLat != null && startLng != null && busLat.abs() > 0.0001) {
       final d = _haversineKm(startLat, startLng, busLat, busLng);
-      // Ignore GPS jitter (< 30m) as "not moved".
-      if (d >= 0.03) movedKm = d;
+      if (d >= 0.03) movedKm = d; // ignore GPS jitter (<30m)
     }
-    // Prefer server-reported distance when meaningful.
-    if (transit.distanceKm != null && transit.distanceKm! > 0 && transit.remainingKm > 0) {
-      movedKm = (transit.distanceKm! - transit.remainingKm).clamp(0.0, transit.distanceKm!);
+    if (transit.distanceKm != null &&
+        transit.distanceKm! > 0 &&
+        transit.remainingKm > 0) {
+      movedKm = (transit.distanceKm! - transit.remainingKm)
+          .clamp(0.0, transit.distanceKm!);
     }
 
-    int progress = 0;
-    bool hasProgress = false;
+    double progress = 0.0;
     if (movedKm != null && totalKm != null && totalKm > 0) {
-      progress = ((movedKm / totalKm) * 100).round().clamp(0, 100);
-      hasProgress = movedKm >= 0.03;
+      progress = (movedKm / totalKm).clamp(0.0, 1.0);
     } else if (transit.progressFraction > 0.01) {
-      progress = (transit.progressFraction * 100).round().clamp(0, 100);
-      hasProgress = true;
+      progress = transit.progressFraction.clamp(0.0, 1.0);
     }
 
-    final dest =
-        transit.destinationType == TransitDestinationType.school ? 'Campus' : 'Home';
-    final origin = transit.destinationType == TransitDestinationType.school ? 'Home' : 'Campus';
-    final busLabel = transit.busNumber.split('(').first.trim();
-    final hasGps = transit.hasValidGps;
-    final movedEnough = movedKm != null && movedKm >= 0.03;
-    final isMoving = transit.isVehicleMoving && movedEnough && hasGps;
-    final remainingKmVal = (totalKm != null && movedKm != null)
-        ? (totalKm - movedKm).clamp(0.0, totalKm)
-        : (transit.remainingKm > 0 ? transit.remainingKm : null);
-
-    String status;
-    if (!hasGps) {
-      status = 'Location unavailable';
-    } else if (transit.stage == TransitStage.approachingCampus || (remainingKmVal != null && remainingKmVal <= 0.3 && movedEnough)) {
-      status = 'Bus is approaching';
-    } else if (isMoving) {
-      status = 'Bus is on the way';
+    // Never jump backwards on late/out-of-order updates unless trip restarted.
+    final tripId = transit.tripId ?? '';
+    final tripChanged = tripId.isNotEmpty && tripId != (_lastEtaTripId ?? '');
+    if (tripChanged) {
+      _lastEtaProgress = 0.0;
+      _lastEtaTripId = tripId;
+      EtaNotificationBridge.instance.reset();
     } else {
-      status = 'Bus is waiting for departure';
+      if (tripId.isNotEmpty) _lastEtaTripId = tripId;
+      if (!confirmedEnd && progress < _lastEtaProgress - 0.03) {
+        progress = _lastEtaProgress;
+      }
+    }
+    if (progress > _lastEtaProgress) _lastEtaProgress = progress;
+    if (confirmedEnd) progress = 1.0;
+
+    final isHomeTrip = transit.destinationType == TransitDestinationType.home;
+    final destLabel = isHomeTrip ? 'Home' : 'Campus';
+    final busLabel = transit.busNumber.split('(').first.trim();
+
+    final etaStatus =
+        TripEtaStatus.fromTransit(transit, computedProgress: progress);
+    final viewData = TripEtaViewData(
+      childId: childId,
+      busNumber: busLabel,
+      destinationLabel: destLabel,
+      driverName: transit.driverName,
+      driverPhone: transit.driverPhone,
+      driverPhotoUrl: null,
+      status: etaStatus,
+      progressPercent: (progress * 100).round().clamp(0, 100),
+    );
+
+    // Update in-app card for active child.
+    if (childId == _activeChildId) {
+      if (!transit.isOnBus && !confirmedEnd) {
+        activeEtaCard.value = null;
+      } else {
+        activeEtaCard.value = viewData;
+      }
     }
 
-    // ETA only when server provides it (never fabricated, never 0 when missing).
-    final eta = (transit.estimatedMinutes > 0) ? 'ETA ${transit.estimatedMinutes} min' : 'ETA unavailable';
-    NotificationService().showBusTripProgressNotification(
-      id: notifId,
-      title: '$busLabel \u00B7 $dest',
-      body: status,
-      progress: hasProgress ? progress : 0,
-      maxProgress: hasProgress ? 100 : 0,
-      origin: origin,
-      destination: dest,
-      eta: eta,
-      distanceText: 'Covered: ${movedKm != null ? "${movedKm.toStringAsFixed(2)} km" : "--"}  |  Left: ${remainingKmVal != null ? "${remainingKmVal.toStringAsFixed(2)} km" : "--"}',
-      isMoving: isMoving,
+    if (!transit.isOnBus || confirmedEnd) {
+      if (confirmedEnd) {
+        // Show completed state once, then stop after a short natural lifecycle via native timeout.
+        EtaNotificationBridge.instance.update(
+          title: etaStatus.title,
+          statusText: etaStatus.statusText,
+          etaLabel: etaStatus.etaLabel,
+          etaSubLabel: etaStatus.etaSubLabel,
+          etaCaption: etaStatus.etaCaption,
+          progressPercent: 100,
+          driverName: transit.driverName,
+          driverPhone: transit.driverPhone,
+          completed: true,
+          isHomeTrip: isHomeTrip,
+          force: true,
+        );
+      } else {
+        EtaNotificationBridge.instance.stop();
+      }
+      return;
+    }
+
+    // Throttled native ETA notification (Android). No-op on other platforms.
+    EtaNotificationBridge.instance.update(
+      title: etaStatus.title,
+      statusText: etaStatus.statusText,
+      etaLabel: etaStatus.etaLabel,
+      etaSubLabel: etaStatus.etaSubLabel,
+      etaCaption: etaStatus.etaCaption,
+      progressPercent: (progress * 100).round().clamp(0, 100),
+      driverName: transit.driverName,
+      driverPhone: transit.driverPhone,
+      completed: false,
+      isHomeTrip: isHomeTrip,
     );
   }
 
@@ -1827,8 +1873,7 @@ class ParentController extends ChangeNotifier {
   void tapRfidDeboardBus(String childId) {
     final existing = _childTransits[childId];
     if (existing == null) return;
-    final notifId = 7000 + childId.hashCode.abs() % 1000;
-    NotificationService().cancelBusTripProgressNotification(notifId);
+    EtaNotificationBridge.instance.stop();
 
     final reachedStage =
         existing.destinationType == TransitDestinationType.school
@@ -2047,13 +2092,13 @@ class ParentController extends ChangeNotifier {
     try {
       Response<dynamic> res;
       try {
-        res = await dio
-            .get('/api/v1/parent/students/$childId/attendance/today');
+        res =
+            await dio.get('/api/v1/parent/students/$childId/attendance/today');
       } on DioException catch (e) {
         final code = e.response?.statusCode;
         if (code == 404 || code == 405) {
-          res = await dio
-              .get('/api/v1/parent/students/$childId/attendance/logs');
+          res =
+              await dio.get('/api/v1/parent/students/$childId/attendance/logs');
         } else {
           rethrow;
         }
@@ -2345,7 +2390,8 @@ class ParentController extends ChangeNotifier {
       _lastLocationTripId[targetChildId] = incomingTripId;
     }
 
-    final rawRunId = (rawPayload['run_id'] ?? data['run_id'])?.toString().trim();
+    final rawRunId =
+        (rawPayload['run_id'] ?? data['run_id'])?.toString().trim();
     final incomingRunId =
         (rawRunId != null && rawRunId.isNotEmpty) ? rawRunId : null;
     final prevRunId = _lastLocationRunId[targetChildId] ?? previous?.runId;
@@ -2400,8 +2446,7 @@ class ParentController extends ChangeNotifier {
     final srvTx = srvTxRaw != null
         ? DateTime.tryParse(srvTxRaw.toString())?.toUtc()
         : null;
-    final lagMs =
-        srvTx != null ? nowUtc.difference(srvTx).inMilliseconds : -1;
+    final lagMs = srvTx != null ? nowUtc.difference(srvTx).inMilliseconds : -1;
     if (kDebugMode) {
       debugPrint(
         '[HOP:PARENT_RECV] trip=${incomingTripId ?? prevTripId ?? ''} seq=$seq lag_ms=$lagMs',
@@ -2486,6 +2531,7 @@ class ParentController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _wsSubscription?.cancel();
+    activeEtaCard.dispose();
     _wsConnSubscription?.cancel();
     _fcmSubscription?.cancel();
     _transitSimulationTimer?.cancel();
@@ -2522,6 +2568,7 @@ class ParentController extends ChangeNotifier {
   /// 2. `POST /api/v1/parent/auth/logout` with `{fcm_token, device_id}` (best effort)
   /// 3. `await FirebaseAuth.instance.signOut()` and wipe local session state.
   static Future<void> logout(BuildContext context) async {
+    await EtaNotificationBridge.instance.stop();
     final dio = ApiClient().dio;
     final prefs = await SharedPreferences.getInstance();
 

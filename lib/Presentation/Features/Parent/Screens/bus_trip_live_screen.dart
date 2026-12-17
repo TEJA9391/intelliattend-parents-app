@@ -2,6 +2,8 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'dart:io';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -15,6 +17,8 @@ import '../Widgets/glass_card.dart';
 import '../Widgets/trip_details_card.dart';
 import '../Widgets/trip_splits_card.dart';
 import '../Widgets/trip_timeline_card.dart';
+import '../Widgets/eta_card.dart';
+import '../Models/trip_eta_status.dart';
 import 'parent_trip_details_screen.dart';
 import 'parent_trip_splits_screen.dart';
 import 'parent_trip_timeline_screen.dart';
@@ -52,6 +56,17 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
     super.initState();
     _transit = widget.initialTransit;
     _mapController = MapController();
+    _ensureNotificationPermission();
+  }
+
+  Future<void> _ensureNotificationPermission() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final status = await Permission.notification.status;
+      if (!status.isGranted && !status.isPermanentlyDenied) {
+        await Permission.notification.request();
+      }
+    } catch (_) {}
   }
 
   @override
@@ -96,7 +111,8 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
         : ((transit.tripId ?? '').trim().isNotEmpty
             ? '/trip/${transit.tripId}${(transit.shareToken ?? '').trim().isNotEmpty ? '.${transit.shareToken!.trim()}' : ''}'
             : null);
-    final link = sharePath == null ? null : 'https://intelliattend.app$sharePath';
+    final link =
+        sharePath == null ? null : 'https://intelliattend.app$sharePath';
     final text = link == null
         ? '$cleanedBus live tracking'
         : '$cleanedBus live tracking${student.isNotEmpty ? ' ($student, started from $place)' : ' (started from $place)'}: $link';
@@ -120,10 +136,8 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
     if (latest != null) _transit = latest;
   }
 
-
-
-
-  Widget _buildSectionHeader(BuildContext context, String title, VoidCallback onTap) {
+  Widget _buildSectionHeader(
+      BuildContext context, String title, VoidCallback onTap) {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: InkWell(
@@ -139,8 +153,9 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                 color: Color(0xFF2DD4BF),
               ),
             ),
-            const Spacer(),
-            const Icon(Icons.chevron_right_rounded, size: 24, color: Color(0xFF2DD4BF)),
+            const SizedBox(width: 6),
+            const Icon(Icons.chevron_right_rounded,
+                size: 24, color: Color(0xFF2DD4BF)),
           ],
         ),
       ),
@@ -160,7 +175,8 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
 
     // Real distance when derivable from the GPS track; "--" until then.
     final derivedKm = derivedDistanceKm(transit);
-    final distanceLabel = derivedKm == null ? '--' : derivedKm.toStringAsFixed(1);
+    final distanceLabel =
+        derivedKm == null ? '--' : derivedKm.toStringAsFixed(1);
 
     return Scaffold(
       backgroundColor: bg,
@@ -205,9 +221,8 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                     // FlexibleSpaceBar lays the background out at full
                     // expanded size during collapse, so drive the blur from
                     // FlexibleSpaceBarSettings extent (not constraints).
-                    final settings = context
-                        .dependOnInheritedWidgetOfExactType<
-                            FlexibleSpaceBarSettings>();
+                    final settings = context.dependOnInheritedWidgetOfExactType<
+                        FlexibleSpaceBarSettings>();
                     final maxExtent = settings?.maxExtent ??
                         MediaQuery.of(context).size.height * 0.45;
                     final minExtent = settings?.minExtent ?? 80.0;
@@ -224,171 +239,211 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                     return Stack(
                       fit: StackFit.expand,
                       children: [
-                  DarkBusMap(
-                    transit: transit,
-                    isDark: true,
-                    mapController: _mapController,
-                    interactive: true,
-                  ),
-                  // gradient fade into background (visual only: ignore touches
-                  // so map pan/zoom reaches the map below)
-                  Positioned.fill(
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.black.withValues(alpha: 0.15),
-                            Colors.black.withValues(alpha: 0.0),
-                            bg.withValues(alpha: 0.85),
-                            bg,
-                          ],
-                          stops: const [0.0, 0.4, 0.85, 1.0],
+                        DarkBusMap(
+                          transit: transit,
+                          isDark: true,
+                          mapController: _mapController,
+                          interactive: true,
                         ),
-                      ),
-                      ),
-                    ),
-                  ),
-                  // Frosted blur over the map as the header collapses.
-                  if (collapseT > 0 && GlassCard.blurEnabled)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: ClipRect(
-                          child: BackdropFilter(
-                            filter: ImageFilter.blur(
-                              sigmaX: 16 * collapseT,
-                              sigmaY: 16 * collapseT,
-                            ),
-                            child: Container(
+                        // gradient fade into background (visual only: ignore touches
+                        // so map pan/zoom reaches the map below)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: DecoratedBox(
                               decoration: BoxDecoration(
-                                color: bg.withValues(alpha: 0.65 * collapseT),
-                                border: Border(
-                                  bottom: BorderSide(
-                                    color: Colors.white
-                                        .withValues(alpha: 0.12 * collapseT),
-                                  ),
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Colors.black.withValues(alpha: 0.15),
+                                    Colors.black.withValues(alpha: 0.0),
+                                    bg.withValues(alpha: 0.85),
+                                    bg,
+                                  ],
+                                  stops: const [0.0, 0.4, 0.85, 1.0],
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ),
-                  // top buttons (pinned to the very top of the header)
-                  Positioned(
-                    top: 0,
-                    left: 0,
-                    right: 0,
-                    child: SafeArea(
-                      bottom: false,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 8),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          _GlassCircleButton(
-                            icon: Icons.arrow_back_rounded,
-                            onTap: () => Navigator.of(context).pop(),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _GlassCircleButton(
-                                icon: Icons.open_in_full_rounded,
-                                onTap: () => _openLegacyFullscreen(transit),
-                              ),
-                              const SizedBox(width: 8),
-                              _GlassCircleButton(
-                                icon: Icons.share_rounded,
-                                onTap: () => _shareTrip(transit),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                      ),
-                    ),
-                  ),
-                  // header over map (expanded only)
-                  if (!collapsed)
-                  Positioned(
-                    left: 16,
-                    right: 16,
-                    bottom: 16,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.location_on_rounded,
-                                size: 14, color: Color(0xFF2DD4BF)),
-                            const SizedBox(width: 4),
-                            Expanded(
-                              child: PickupPlaceText(
-                                transit: transit,
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: headerMuted),
-                                maxLines: 1,
-                              ),
-                            ),
-                            // Blur is allowed only here (top buttons + this
-                            // chip) and only when GLASS_BLUR is enabled; the
-                            // badge's own 1 s ticker logic is unchanged.
-                            ClipRRect(
-                              borderRadius: BorderRadius.circular(10),
-                              child: GlassCard.blurEnabled
-                                  ? BackdropFilter(
-                                      filter: ImageFilter.blur(
-                                          sigmaX: 12, sigmaY: 12),
-                                      child: BusFreshnessBadge(
-                                        lastFixAt: transit.lastFixReceivedAt,
-                                        lastSeenAt: transit.busLastSeenAt,
-                                        busOnline: transit.busOnline,
-                                        isDark: isDark,
-                                        compact: true,
+                        // Frosted blur over the map as the header collapses.
+                        if (collapseT > 0 && GlassCard.blurEnabled)
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: ClipRect(
+                                child: BackdropFilter(
+                                  filter: ImageFilter.blur(
+                                    sigmaX: 16 * collapseT,
+                                    sigmaY: 16 * collapseT,
+                                  ),
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      color: bg.withValues(
+                                          alpha: 0.65 * collapseT),
+                                      border: Border(
+                                        bottom: BorderSide(
+                                          color: Colors.white.withValues(
+                                              alpha: 0.12 * collapseT),
+                                        ),
                                       ),
-                                    )
-                                  : BusFreshnessBadge(
-                                      lastFixAt: transit.lastFixReceivedAt,
-                                      lastSeenAt: transit.busLastSeenAt,
-                                      busOnline: transit.busOnline,
-                                      isDark: isDark,
-                                      compact: true,
                                     ),
+                                  ),
+                                ),
+                              ),
                             ),
-                          ],
+                          ),
+                        // top buttons (pinned to the very top of the header)
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: SafeArea(
+                            bottom: false,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 14, vertical: 8),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  _GlassCircleButton(
+                                    icon: Icons.arrow_back_rounded,
+                                    onTap: () => Navigator.of(context).pop(),
+                                  ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      _GlassCircleButton(
+                                        icon: Icons.open_in_full_rounded,
+                                        onTap: () =>
+                                            _openLegacyFullscreen(transit),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      _GlassCircleButton(
+                                        icon: Icons.share_rounded,
+                                        onTap: () => _shareTrip(transit),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
-                        const SizedBox(height: 4),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(
-                              distanceLabel,
-                              style: const TextStyle(
-                                  fontSize: 40,
-                                  fontWeight: FontWeight.w900,
-                                  color: Color(0xFF34D399),
-                                  height: 1.0),
+                        // ETA card (spec: over map, bottom, 16px margins, above safe area)
+                        if (!collapsed &&
+                            (transit.isOnBus ||
+                                transit.isReached ||
+                                transit.isConfirmedArrival))
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 16,
+                            child: SafeArea(
+                              top: false,
+                              child: Builder(builder: (context) {
+                                final p =
+                                    transit.progressFraction.clamp(0.0, 1.0);
+                                final status = TripEtaStatus.fromTransit(
+                                    transit,
+                                    computedProgress: p);
+                                return EtaCard(
+                                  busNumber: transit.busNumber,
+                                  destinationLabel: transit.destinationType ==
+                                          TransitDestinationType.home
+                                      ? 'Home'
+                                      : 'Campus',
+                                  status: status,
+                                  driverName: transit.driverName,
+                                  driverPhone: transit.driverPhone,
+                                );
+                              }),
                             ),
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 6, left: 4),
-                              child: Text('KM',
-                                  style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w700,
-                                      color: headerMuted)),
+                          ),
+                        // header over map (expanded only)
+                        if (!collapsed &&
+                            !(transit.isOnBus ||
+                                transit.isReached ||
+                                transit.isConfirmedArrival))
+                          Positioned(
+                            left: 16,
+                            right: 16,
+                            bottom: 16,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  children: [
+                                    const Icon(Icons.location_on_rounded,
+                                        size: 14, color: Color(0xFF2DD4BF)),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: PickupPlaceText(
+                                        transit: transit,
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: headerMuted),
+                                        maxLines: 1,
+                                      ),
+                                    ),
+                                    // Blur is allowed only here (top buttons + this
+                                    // chip) and only when GLASS_BLUR is enabled; the
+                                    // badge's own 1 s ticker logic is unchanged.
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(10),
+                                      child: GlassCard.blurEnabled
+                                          ? BackdropFilter(
+                                              filter: ImageFilter.blur(
+                                                  sigmaX: 12, sigmaY: 12),
+                                              child: BusFreshnessBadge(
+                                                lastFixAt:
+                                                    transit.lastFixReceivedAt,
+                                                lastSeenAt:
+                                                    transit.busLastSeenAt,
+                                                busOnline: transit.busOnline,
+                                                isDark: isDark,
+                                                compact: true,
+                                              ),
+                                            )
+                                          : BusFreshnessBadge(
+                                              lastFixAt:
+                                                  transit.lastFixReceivedAt,
+                                              lastSeenAt: transit.busLastSeenAt,
+                                              busOnline: transit.busOnline,
+                                              isDark: isDark,
+                                              compact: true,
+                                            ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.end,
+                                  children: [
+                                    Text(
+                                      distanceLabel,
+                                      style: const TextStyle(
+                                          fontSize: 40,
+                                          fontWeight: FontWeight.w900,
+                                          color: Color(0xFF34D399),
+                                          height: 1.0),
+                                    ),
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                          bottom: 6, left: 4),
+                                      child: Text('KM',
+                                          style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: headerMuted)),
+                                    ),
+                                  ],
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
+                          ),
                       ],
                     );
                   },
@@ -397,54 +452,57 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
             ),
             SliverToBoxAdapter(
               child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildSectionHeader(context, 'Trip Details', () {
-                    Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => ParentTripDetailsScreen(transit: transit),
-                    ));
-                  }),
-                  TripDetailsCard(transit: transit),
-                  const SizedBox(height: 16),
-                  _buildSectionHeader(context, 'Splits', () {
-                    Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => ParentTripSplitsScreen(transit: transit),
-                    ));
-                  }),
-                  TripSplitsCard(transit: transit),
-                  const SizedBox(height: 16),
-                  _buildSectionHeader(context, 'Trip Timeline', () {
-                    Navigator.of(context).push(MaterialPageRoute(
-                      builder: (_) => ParentTripTimelineScreen(transit: transit),
-                    ));
-                  }),
-                  TripTimelineCard(transit: transit),
-                  const SizedBox(height: 24),
-                  if (transit.isReached)
-                    GestureDetector(
-                      onTap: widget.onDeboardTap,
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(vertical: 13),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF2DD4BF),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: const Center(
-                          child: Text('Arrived • Tap to exit',
-                              style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 12)),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _buildSectionHeader(context, 'Trip Details', () {
+                      Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) =>
+                            ParentTripDetailsScreen(transit: transit),
+                      ));
+                    }),
+                    TripDetailsCard(transit: transit),
+                    const SizedBox(height: 16),
+                    _buildSectionHeader(context, 'Splits', () {
+                      Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) =>
+                            ParentTripSplitsScreen(transit: transit),
+                      ));
+                    }),
+                    TripSplitsCard(transit: transit),
+                    const SizedBox(height: 16),
+                    _buildSectionHeader(context, 'Trip Timeline', () {
+                      Navigator.of(context).push(MaterialPageRoute(
+                        builder: (_) =>
+                            ParentTripTimelineScreen(transit: transit),
+                      ));
+                    }),
+                    TripTimelineCard(transit: transit),
+                    const SizedBox(height: 24),
+                    if (transit.isReached)
+                      GestureDetector(
+                        onTap: widget.onDeboardTap,
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF2DD4BF),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: const Center(
+                            child: Text('Arrived • Tap to exit',
+                                style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 12)),
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
-          ),
           ],
         ),
       ),

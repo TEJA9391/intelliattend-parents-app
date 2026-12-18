@@ -29,7 +29,6 @@ class PermissionService {
 
   static const List<AppPermissionType> _firstLoginOrder = [
     AppPermissionType.notifications,
-    AppPermissionType.location,
     AppPermissionType.camera,
     AppPermissionType.microphone,
     AppPermissionType.photos,

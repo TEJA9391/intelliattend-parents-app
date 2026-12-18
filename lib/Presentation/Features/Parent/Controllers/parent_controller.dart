@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../Core/Models/websocket_event.dart';
 import '../../../../Core/Network/api_client.dart';
+import '../../../../Core/Services/force_logout_service.dart';
 import '../../../../Core/Services/hardware_service.dart';
 import '../../../../Core/Services/key_enrollment_service.dart';
 import '../../../../Data/Services/messaging_identity.dart';
@@ -23,7 +24,7 @@ import '../../../../Services/websocket_service.dart';
 import '../../../../Theme/theme_controller.dart';
 import '../Models/parent_models.dart';
 
-class ParentController extends ChangeNotifier {
+class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   StreamSubscription<WebSocketEvent>? _wsSubscription;
   StreamSubscription<WsConnectionState>? _wsConnSubscription;
   StreamSubscription<Map<String, dynamic>>? _fcmSubscription;
@@ -47,6 +48,7 @@ class ParentController extends ChangeNotifier {
     _fcmSubscription = SyncFcmHandler.parentEvents.listen(_handleFcmEvent);
     // Clear any notification left over from a previous process/session.
     EtaNotificationBridge.instance.stop();
+    WidgetsBinding.instance.addObserver(this);
     _bootstrapLocalStorageAndSync();
   }
 
@@ -1243,6 +1245,9 @@ class ParentController extends ChangeNotifier {
   final Map<String, String> _lastLocationRunId = {};
   final Map<String, int> _lastLocationSeq = {};
   final Map<String, DateTime> _lastLocationWallAt = {};
+  // Last accepted GPS fix per child (lat, lng, received-at, tripId). Used to
+  // reject implausible/backward position jumps from stale polls.
+  final Map<String, (double, double, DateTime, String)> _lastAcceptedFix = {};
   final Set<String> _reboardResetPending = {};
   final Map<String, bool> _busOnlineState = {};
   final Map<String, DateTime> _busLastSeenState = {};
@@ -1388,6 +1393,7 @@ class ParentController extends ChangeNotifier {
     _lastLocationSeq.remove(childId);
     _lastLocationRunId.remove(childId);
     _lastLocationWallAt.remove(childId);
+    _lastAcceptedFix.remove(childId);
   }
 
   void _applyLiveTransitUpdate(
@@ -1470,7 +1476,7 @@ class ParentController extends ChangeNotifier {
         !incomingTransit.isConfirmedArrival &&
         incomingTransit.lastSeq != null &&
         knownSeq != null &&
-        incomingTransit.lastSeq! < knownSeq) {
+        incomingTransit.lastSeq! <= knownSeq) {
       incomingTransit = incomingTransit.copyWith(
         currentLat: previous.currentLat,
         currentLng: previous.currentLng,
@@ -1488,9 +1494,13 @@ class ParentController extends ChangeNotifier {
       _lastLocationSeq[childId] = incomingTransit.lastSeq!;
     }
 
-    // Distance-based stale-position guard: if the server does not provide a
-    // sequence number, ignore a coordinate that teleports the bus >150 m
-    // (stale /transit poll overwriting newer WS position -> visible back-and-forth).
+    // Monotonic position guard (observed on device: bus moving forwards then
+    // jumping backwards between WS frames and REST polls). Reject a fix when:
+    //  - implied speed from the last accepted fix is implausible (>140 km/h), or
+    //  - it has no newer sequence and moves the bus >150 m farther from the
+    //    destination than the last accepted fix while the bus was moving.
+    // Rejected fixes keep the previous position/speed so the puck never
+    // teleports backwards; other trip fields still update.
     if (previous != null &&
         previous.isServerStream &&
         previous.isOnBus &&
@@ -1498,18 +1508,48 @@ class ParentController extends ChangeNotifier {
         !incomingTransit.isConfirmedArrival &&
         sameTripAsPrevious &&
         sameRunAsKnown &&
-        incomingTransit.lastSeq == null &&
-        previous.currentLat.abs() > 0.0001 &&
-        incomingTransit.currentLat.abs() > 0.0001) {
-      final hopKm = _haversineKm(previous.currentLat, previous.currentLng,
-          incomingTransit.currentLat, incomingTransit.currentLng);
-      if (hopKm > 0.15) {
+        !isNewInAfterOut &&
+        incomingTransit.currentLat.abs() > 0.0001 &&
+        incomingTransit.currentLng.abs() > 0.0001) {
+      final lastFix = _lastAcceptedFix[childId];
+      final tripKey = incomingTransit.tripId ?? previous.tripId ?? '';
+      var rejectPosition = false;
+      if (lastFix != null && lastFix.$4 == tripKey) {
+        final dtSec = _clock().difference(lastFix.$3).inMilliseconds / 1000.0;
+        final hopKm = _haversineKm(lastFix.$1, lastFix.$2,
+            incomingTransit.currentLat, incomingTransit.currentLng);
+        final impliedKmh =
+            dtSec > 0.5 ? (hopKm / dtSec) * 3600.0 : double.infinity;
+        if (impliedKmh > 140) rejectPosition = true;
+
+        final destLat = incomingTransit.destLat;
+        final destLng = incomingTransit.destLng;
+        final hasDest = destLat.abs() > 0.0001 || destLng.abs() > 0.0001;
+        if (!rejectPosition &&
+            hasDest &&
+            incomingTransit.lastSeq == null &&
+            previous.isVehicleMoving) {
+          final prevToDest =
+              _haversineKm(lastFix.$1, lastFix.$2, destLat, destLng);
+          final newToDest = _haversineKm(incomingTransit.currentLat,
+              incomingTransit.currentLng, destLat, destLng);
+          if (newToDest > prevToDest + 0.15) rejectPosition = true;
+        }
+      }
+      if (rejectPosition) {
         incomingTransit = incomingTransit.copyWith(
           currentLat: previous.currentLat,
           currentLng: previous.currentLng,
           currentSpeed: previous.currentSpeed,
           isMoving: previous.isMoving,
           heading: previous.heading,
+        );
+      } else {
+        _lastAcceptedFix[childId] = (
+          incomingTransit.currentLat,
+          incomingTransit.currentLng,
+          _clock(),
+          tripKey,
         );
       }
     }
@@ -2568,7 +2608,26 @@ class ParentController extends ChangeNotifier {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      // Pause polling while backgrounded to save battery.
+      _liveTransitPollTimer?.cancel();
+      _liveTransitPollTimer = null;
+      _transitSimulationTimer?.cancel();
+      _transitSimulationTimer = null;
+    } else if (state == AppLifecycleState.resumed) {
+      // Resume polling only if a child is on a live trip.
+      final active = activeChildTransit;
+      if (active != null && active.isOnBus && !active.isReached) {
+        _syncLiveTransitPolling();
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _disposed = true;
     _wsSubscription?.cancel();
     activeEtaCard.dispose();
@@ -2659,34 +2718,9 @@ class ParentController extends ChangeNotifier {
           .timeout(const Duration(seconds: 5));
     } catch (_) {}
 
-    try {
-      WebSocketService().disconnect();
-    } catch (_) {}
-    try {
-      await FirebaseAuth.instance.signOut();
-    } catch (_) {}
-    try {
-      FacultyService.clear();
-    } catch (_) {}
-    try {
-      await PersistenceService.clearBackendToken();
-    } catch (_) {}
-    try {
-      await PersistenceService().clearAllData();
-    } catch (_) {}
-    try {
-      await KeyEnrollmentService.clearLocalState();
-    } catch (_) {}
-
-    await ParentSecureStorage.clearAll();
-    for (final key in const [
-      ...ParentSecureStorage.legacyGuardianPrefKeys,
-      'parent_read_chats_v1',
-      'fcm_token',
-      'is_logged_in',
-    ]) {
-      await prefs.remove(key);
-    }
+    // Shared wipe (same as 401/ForceLogoutService): WS, Firebase, secure
+    // storage, prefs, Hive, hardware key, enrollment state.
+    await ForceLogoutService().wipeLocalState();
 
     if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(

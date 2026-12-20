@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Core/Services/force_logout_service.dart';
 import 'package:intelli_attend_faculty/Core/config/app_config.dart';
 import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
@@ -77,16 +80,17 @@ class _UnifiedAuthGateState extends State<UnifiedAuthGate> {
       await widget.firebaseReady;
     } catch (_) {}
 
-    // Wait for FirebaseAuth.instance.authStateChanges() to emit before
-    // deciding the initial route so persisted sessions are restored on cold launch.
-    User? currentUser;
-    try {
-      currentUser = await FirebaseAuth.instance
-          .authStateChanges()
-          .first
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {}
-    currentUser ??= FirebaseAuth.instance.currentUser;
+    // Fast boot: Firebase restores currentUser synchronously on most launches.
+    // Only wait briefly for the stream when there is no restored user yet.
+    User? currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null) {
+      try {
+        currentUser = await FirebaseAuth.instance
+            .authStateChanges()
+            .first
+            .timeout(const Duration(seconds: 1));
+      } catch (_) {}
+    }
 
     if (!mounted) return;
     final prefs = await SharedPreferences.getInstance();
@@ -113,12 +117,43 @@ class _UnifiedAuthGateState extends State<UnifiedAuthGate> {
 
     final bool hasParentSession =
         await ParentSecureStorage.hasValidSession();
+
+    // Server revalidation when online + token exists. Only a real 401
+    // clears the session; timeouts / no-network / 5xx never log the user
+    // out. Cached profile is display-only, never proof of auth.
+    bool sessionRevokedByServer = false;
+    if (hasParentSession) {
+      bool online = false;
+      try {
+        final results = await Connectivity().checkConnectivity();
+        online = results.any((r) => r != ConnectivityResult.none);
+      } catch (_) {
+        online = false;
+      }
+      if (online) {
+        try {
+          final dio = ApiClient().dio;
+          await dio.get('/api/v1/parent/auth/verify-session');
+        } on DioException catch (e) {
+          if (e.response?.statusCode == 401) {
+            sessionRevokedByServer = true;
+            await ParentSecureStorage.clearAll();
+            await ParentSecureStorage.setIdentityVerified(false);
+            _verifiedParentName = null;
+          }
+          // other status codes / timeouts: keep cached access, never log out
+        } catch (_) {
+          // network/timeout: keep cached access, never log out
+        }
+      }
+    }
+
     final bool hasDebugVerified = AppConfig.allowOfflineDemoAuth &&
         identityVerified &&
         _verifiedParentName != null &&
         _verifiedParentName!.trim().isNotEmpty;
-    final bool hasSession =
-        hasFirebaseSession || hasParentSession || hasDebugVerified;
+    final bool hasSession = !sessionRevokedByServer &&
+        (hasFirebaseSession || hasParentSession || hasDebugVerified);
 
     if (!hasSession) {
       final pendingLogoutNotice = ForceLogoutService.consumePendingNotice();

@@ -53,7 +53,6 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
   LatLng? _routeEnd;
   List<LatLng> _plannedRoute = const <LatLng>[];
   bool _routeFetching = false;
-  DateTime? _lastCameraMoveAt;
 
   String get _token => (dotenv.env['MAPBOX_PUBLIC_TOKEN'] ?? '').trim();
 
@@ -128,21 +127,8 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
         milliseconds: widget.transit.updateIntervalMs.clamp(900, 3000),
       );
       _moveController.forward(from: 0);
-      // Throttle camera follow to <= once per 2s so the map does not jitter.
-      final now = DateTime.now();
-      final canMove = _lastCameraMoveAt == null ||
-          now.difference(_lastCameraMoveAt!) >= const Duration(seconds: 2);
-      if (canMove) {
-        _lastCameraMoveAt = now;
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          // Interactive (full-map) mode: user controls the camera; don't fight.
-          if (mounted && !widget.interactive) {
-            try {
-              _mapController.move(newLoc, _mapController.camera.zoom);
-            } catch (_) {}
-          }
-        });
-      }
+      // No camera auto-follow on updates. Route is fit once in
+      // _ensurePlannedRoute; user controls pan/zoom smoothly after that.
     }
   }
 
@@ -161,6 +147,9 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
     final start = resolvePickupSpot(transit);
     final end = resolveDestinationSpot(transit);
     if (start == null || end == null) return;
+    // Ignore degenerate/placeholder destination (same as pickup) to avoid
+    // drawing a tiny meaningless line and refetch loops when payload flips.
+    if (approxDegreeDistance(start, end) < 0.0015) return;
 
     final tripId = (transit.tripId ?? '').trim();
     final startChanged = _routeStart == null ||
@@ -173,7 +162,24 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
     _routeStart = start;
     _routeEnd = end;
     _routeTripId = tripId.isNotEmpty ? tripId : null;
-    _plannedRoute = <LatLng>[start, end]; // immediate clean fallback
+    // Until OSRM returns, draw nothing (no straight line across blocks).
+    _plannedRoute = const <LatLng>[];
+    // Fit start + destination in view once for this trip (non-interactive
+    // header map only; never fight the user in interactive mode).
+    if (!widget.interactive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        try {
+          _mapController.fitCamera(
+            CameraFit.bounds(
+              bounds: LatLngBounds.fromPoints([start, end]),
+              padding: const EdgeInsets.all(40),
+              maxZoom: 14.0,
+            ),
+          );
+        } catch (_) {}
+      });
+    }
     if (_routeFetching) return;
     _routeFetching = true;
     RoadRouteService.instance.fetchRouteBetween(start, end).then((pts) {
@@ -226,20 +232,18 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
     }
     final busLoc = _getBusLocation();
     final LatLng? pickupPoint = resolvePickupSpot(widget.transit);
+    final LatLng? destPoint = resolveDestinationSpot(widget.transit);
 
     return ClipRRect(
       child: Stack(
         children: [
           AnimatedBuilder(
-            animation: Listenable.merge([_pulseAnimation, _moveController]),
+            animation: _moveController,
             builder: (context, _) {
               final animatedBusLoc = _currentAnimatedBusLoc() ?? busLoc;
-              // Stable route: fetched once per trip, never per frame.
-              final roadPoints = _plannedRoute.length >= 2
-                  ? _plannedRoute
-                  : (pickupPoint != null
-                      ? <LatLng>[pickupPoint, busLoc]
-                      : const <LatLng>[]);
+              // Single stable route (origin -> destination), fetched once
+              // per trip. No trace/fallback lines are ever drawn.
+              final roadPoints = _plannedRoute;
               return FlutterMap(
                 mapController: _mapController,
                 options: MapOptions(
@@ -267,7 +271,8 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
                     PolylineLayer(
                       polylines: [
                         Polyline(
-                          points: roadPoints,
+                          points:
+                              remainingRouteFromBus(roadPoints, animatedBusLoc),
                           strokeWidth: 6,
                           color: const Color(0xFFFBBF24),
                           strokeCap: StrokeCap.round,
@@ -291,15 +296,31 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
                             ),
                           ),
                         ),
+                      if (destPoint != null)
+                        Marker(
+                          point: destPoint,
+                          width: 60,
+                          height: 60,
+                          alignment: Alignment.topCenter,
+                          child: GoogleDestinationMarker(
+                            label: widget.transit.destinationType ==
+                                    TransitDestinationType.school
+                                ? 'Campus'
+                                : 'Home',
+                          ),
+                        ),
                       Marker(
                         point: animatedBusLoc,
                         width: 62,
                         height: 62,
-                        child: GoogleLiveBusPuck(
-                          pulseValue: _pulseAnimation.value,
-                          bearingDegrees: _lastMovementBearing,
-                          isMoving: widget.transit.isVehicleMoving,
-                          puckSize: 34,
+                        child: AnimatedBuilder(
+                          animation: _pulseAnimation,
+                          builder: (context, _) => GoogleLiveBusPuck(
+                            pulseValue: _pulseAnimation.value,
+                            bearingDegrees: _lastMovementBearing,
+                            isMoving: widget.transit.isVehicleMoving,
+                            puckSize: 34,
+                          ),
                         ),
                       ),
                     ],

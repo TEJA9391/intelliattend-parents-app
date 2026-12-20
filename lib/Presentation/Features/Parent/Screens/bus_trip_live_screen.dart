@@ -8,6 +8,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../../Services/place_name_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
@@ -17,8 +18,6 @@ import '../Widgets/glass_card.dart';
 import '../Widgets/trip_details_card.dart';
 import '../Widgets/trip_splits_card.dart';
 import '../Widgets/trip_timeline_card.dart';
-import '../Widgets/eta_card.dart';
-import '../Models/trip_eta_status.dart';
 import 'parent_trip_details_screen.dart';
 import 'parent_trip_splits_screen.dart';
 import 'parent_trip_timeline_screen.dart';
@@ -45,6 +44,10 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
   late StudentBusTransit _transit;
   late final MapController _mapController;
 
+  // Real place name resolved from the pickup coordinates (never invented).
+  String? _pickupPlaceName;
+  String? _pickupPlaceCoordKey;
+
   // Accumulated pull-down distance at the top of the card list. Opening the
   // old fullscreen map requires a continuous pull beyond the threshold.
   double _pullAccum = 0;
@@ -57,6 +60,7 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
     _transit = widget.initialTransit;
     _mapController = MapController();
     _ensureNotificationPermission();
+    _resolvePickupPlace(_transit);
   }
 
   Future<void> _ensureNotificationPermission() async {
@@ -73,6 +77,29 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
   void dispose() {
     _mapController.dispose();
     super.dispose();
+  }
+
+  /// Label shown over the map: a real reverse-geocoded place name when the
+  /// device can resolve it, otherwise the server-provided pickup name.
+  /// Never shows raw coordinates and never invents a location.
+  String _pickupLabel(StudentBusTransit transit) {
+    if (_pickupPlaceName != null && _pickupPlaceName!.isNotEmpty) {
+      return _pickupPlaceName!;
+    }
+    final name = cleanPickupName(transit.pickupLocation);
+    return name.isNotEmpty ? name : 'Pickup Stop';
+  }
+
+  Future<void> _resolvePickupPlace(StudentBusTransit transit) async {
+    final lat = transit.pickupLat;
+    final lng = transit.pickupLng;
+    if (lat == null || lng == null) return;
+    final key = '${lat.toStringAsFixed(4)},${lng.toStringAsFixed(4)}';
+    if (key == _pickupPlaceCoordKey) return;
+    _pickupPlaceCoordKey = key;
+    final name = await PlaceNameService.instance.resolve(lat, lng);
+    if (!mounted || name == null || name.isEmpty) return;
+    setState(() => _pickupPlaceName = name);
   }
 
   /// Pull down a little more (or tap expand) -> previous full-screen map
@@ -133,7 +160,10 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
     super.didChangeDependencies();
     final controller = context.watch<ParentController>();
     final latest = controller.childTransit(widget.child.id);
-    if (latest != null) _transit = latest;
+    if (latest != null) {
+      _transit = latest;
+      _resolvePickupPlace(latest);
+    }
   }
 
   Widget _buildSectionHeader(
@@ -330,41 +360,9 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                             ),
                           ),
                         ),
-                        // ETA card (spec: over map, bottom, 16px margins, above safe area)
-                        if (!collapsed &&
-                            (transit.isOnBus ||
-                                transit.isReached ||
-                                transit.isConfirmedArrival))
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 16,
-                            child: SafeArea(
-                              top: false,
-                              child: Builder(builder: (context) {
-                                final p =
-                                    transit.progressFraction.clamp(0.0, 1.0);
-                                final status = TripEtaStatus.fromTransit(
-                                    transit,
-                                    computedProgress: p);
-                                return EtaCard(
-                                  busNumber: transit.busNumber,
-                                  destinationLabel: transit.destinationType ==
-                                          TransitDestinationType.home
-                                      ? 'Home'
-                                      : 'Campus',
-                                  status: status,
-                                  driverName: transit.driverName,
-                                  driverPhone: transit.driverPhone,
-                                );
-                              }),
-                            ),
-                          ),
-                        // header over map (expanded only)
-                        if (!collapsed &&
-                            !(transit.isOnBus ||
-                                transit.isReached ||
-                                transit.isConfirmedArrival))
+                        // header over map (expanded only) — always shown while
+                        // on a trip (pickup name + coords, distance, Live badge).
+                        if (!collapsed)
                           Positioned(
                             left: 16,
                             right: 16,
@@ -379,13 +377,14 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                                         size: 14, color: Color(0xFF2DD4BF)),
                                     const SizedBox(width: 4),
                                     Expanded(
-                                      child: PickupPlaceText(
-                                        transit: transit,
+                                      child: Text(
+                                        _pickupLabel(transit),
                                         style: TextStyle(
                                             fontSize: 12,
                                             fontWeight: FontWeight.w600,
                                             color: headerMuted),
                                         maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
                                     // Blur is allowed only here (top buttons + this

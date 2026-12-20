@@ -71,12 +71,7 @@ class TripDetailsCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Trip Details',
-              style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: textPrimary)),
-          const SizedBox(height: 12),
+
           GridView.count(
             crossAxisCount: 2,
             shrinkWrap: true,

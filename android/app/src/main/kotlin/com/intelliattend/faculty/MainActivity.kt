@@ -51,15 +51,42 @@ class MainActivity : FlutterFragmentActivity() {
         // sensitive ID Card / Gate Pass screens enable FLAG_SECURE dynamically
         // via SECURITY_CHANNEL ("setScreenProtection").
         pendingInitialLink = intent?.dataString
+        applySystemBarTheme()
+    }
+
+    private fun applySystemBarTheme() {
+        val nightMode = resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        val isDark = nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val barColor = if (isDark) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+
+        window.setBackgroundDrawableResource(
+            if (isDark) android.R.color.black else android.R.color.white
+        )
+        window.navigationBarColor = barColor
+        window.statusBarColor = barColor
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
-        window.navigationBarColor = android.graphics.Color.WHITE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or 
-                android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            val decor = window.decorView
+            var vis = decor.systemUiVisibility
+            vis = if (isDark) {
+                vis and android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+            } else {
+                vis or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                vis = if (isDark) {
+                    vis and android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                } else {
+                    vis or android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                }
+            }
+            decor.systemUiVisibility = vis
         }
     }
 

@@ -812,6 +812,7 @@ class _ParentNameVerificationScreenState
         elevation: 0,
         leading: _step != _VerificationStep.details
             ? IconButton(
+                tooltip: 'Back',
                 icon: Icon(
                   Icons.arrow_back_rounded,
                   color: AppTheme.text(context),
@@ -1347,6 +1348,7 @@ class _ParentNameVerificationScreenState
             ),
             suffixIcon: controller.text.isNotEmpty
                 ? IconButton(
+                    tooltip: 'Close',
                     icon: Icon(Icons.close_rounded, size: 18, color: hintColor),
                     onPressed: () {
                       controller.clear();

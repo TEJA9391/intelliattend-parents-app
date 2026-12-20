@@ -102,7 +102,8 @@ class FeeItemRecord {
 
     return FeeItemRecord(
       id: (json['id'] ?? json['fee_id'] ?? '').toString(),
-      title: (json['title'] ?? json['name'] ?? json['fee_name'] ?? '').toString(),
+      title:
+          (json['title'] ?? json['name'] ?? json['fee_name'] ?? '').toString(),
       amountLabel: resolvedAmountLabel,
       status: rawStatus.isNotEmpty ? rawStatus : (paid ? 'PAID' : 'DUE'),
       isPaid: paid,
@@ -144,6 +145,10 @@ class FeePaymentService {
         if (uri != null) onUri(uri);
       }
     }).catchError((_) {});
+  }
+
+  static void unregisterDeepLinkListener() {
+    _deepLinkChannel.setMethodCallHandler(null);
   }
 
   static List<FeeItemRecord> defaultFeesForChild({
@@ -203,10 +208,8 @@ class FeePaymentService {
         await prefs.remove(key);
       } catch (_) {}
     }
-    List<FeeItemRecord> items = defaultFeesForChild(
-      childId: childId,
-      program: program,
-    );
+    // No fabricated fees: start from cache/server only.
+    List<FeeItemRecord> items = <FeeItemRecord>[];
     if (raw != null && raw.isNotEmpty) {
       try {
         final list = jsonDecode(raw) as List<dynamic>;
@@ -256,7 +259,8 @@ class FeePaymentService {
     return items;
   }
 
-  static Future<void> saveFees(String childId, List<FeeItemRecord> items) async {
+  static Future<void> saveFees(
+      String childId, List<FeeItemRecord> items) async {
     final key = 'school_fees_$childId';
     final encoded = jsonEncode(items.map((e) => e.toJson()).toList());
     try {
@@ -291,7 +295,9 @@ class FeePaymentService {
   static String? sanitizeTrustedUrl(String? rawUrl) {
     if (rawUrl == null || rawUrl.trim().isEmpty) return null;
     final parsed = Uri.tryParse(rawUrl.trim());
-    if (parsed == null || parsed.scheme != 'https' || !_isAllowedHost(parsed.host)) {
+    if (parsed == null ||
+        parsed.scheme != 'https' ||
+        !_isAllowedHost(parsed.host)) {
       return null;
     }
     return parsed.toString();
@@ -435,16 +441,16 @@ class FeePaymentService {
       Response<dynamic> res;
       try {
         res = await ApiClient().dio.post(
-          '/api/v1/parent/students/$childId/fees/confirm',
-          data: body,
-        );
+              '/api/v1/parent/students/$childId/fees/confirm',
+              data: body,
+            );
       } on DioException catch (e) {
         final code = e.response?.statusCode;
         if (code == 404 || code == 405) {
           res = await ApiClient().dio.post(
-            '/api/v1/parent/fees/confirm',
-            data: body,
-          );
+                '/api/v1/parent/fees/confirm',
+                data: body,
+              );
         } else {
           rethrow;
         }
@@ -459,9 +465,8 @@ class FeePaymentService {
           receiptNo: data['receipt_no']?.toString() ?? updated.receiptNo,
           transactionId:
               data['transaction_id']?.toString() ?? updated.transactionId,
-          receiptUrl:
-              sanitizeTrustedUrl(data['receipt_url']?.toString()) ??
-                  updated.receiptUrl,
+          receiptUrl: sanitizeTrustedUrl(data['receipt_url']?.toString()) ??
+              updated.receiptUrl,
         );
       }
     } catch (_) {}
@@ -469,9 +474,10 @@ class FeePaymentService {
     return updated;
   }
 
-  /// Generates or downloads the fee receipt PDF to device storage and returns
-  /// the saved local file path.
+  /// Downloads a verified backend receipt PDF to device storage and returns
+  /// the saved local file path. Never generates fake receipts or saves HTML as PDF.
   static Future<String> downloadReceiptPdf({
+    required String childId,
     required String childName,
     required String rollNumber,
     required String className,
@@ -485,32 +491,89 @@ class FeePaymentService {
       await receiptsDir.create(recursive: true);
     }
 
-    final cleanReceipt = (fee.receiptNo ?? fee.id)
-        .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final cleanReceipt =
+        (fee.receiptNo ?? fee.id).replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     final filePath =
         '${receiptsDir.path}/IntelliAttend_Receipt_$cleanReceipt.pdf';
 
-    // If backend / intelliattend.com provided a trusted hosted PDF receipt URL, download it first.
-    final trustedReceiptUrl = sanitizeTrustedUrl(fee.receiptUrl);
-    if (trustedReceiptUrl != null) {
+    // Request receipt by server-known IDs (never trust client-supplied URL for authz).
+    // Backend must verify parent-child ownership + tenant isolation and return PDF.
+    final candidates = <String>[
+      '/api/v1/parent/students/${Uri.encodeComponent(childId)}/fees/${Uri.encodeComponent(fee.id)}/receipt',
+      '/api/v1/parent/students/${Uri.encodeComponent(childId)}/fees/${Uri.encodeComponent(fee.id)}/receipt.pdf',
+    ];
+
+    DioException? lastDioError;
+    for (final endpoint in candidates) {
+      final tmpPath = '$filePath.part';
       try {
-        await ApiClient().dio.download(trustedReceiptUrl, filePath);
-        final file = File(filePath);
-        if (await file.exists() && await file.length() > 512) {
-          return filePath;
+        final response = await ApiClient().dio.download(
+              endpoint,
+              tmpPath,
+              options: Options(
+                responseType: ResponseType.stream,
+                followRedirects: false,
+                validateStatus: (s) => s != null && s >= 200 && s < 300,
+                headers: const {'Accept': 'application/pdf'},
+              ),
+            );
+
+        final contentType =
+            (response.headers.value('content-type') ?? '').toLowerCase();
+        if (contentType.isNotEmpty &&
+            !contentType.contains('application/pdf') &&
+            !contentType.contains('application/octet-stream')) {
+          throw StateError('Receipt PDF unavailable');
         }
-      } catch (_) {}
+
+        final file = File(tmpPath);
+        if (!await file.exists()) throw StateError('Receipt PDF unavailable');
+        final len = await file.length();
+        if (len < 512) throw StateError('Receipt PDF unavailable');
+
+        // Validate PDF magic bytes (%PDF-). Never save HTML as .pdf.
+        final raf = await file.open();
+        try {
+          final header = await raf.read(5);
+          final isPdf = header.length == 5 &&
+              header[0] == 0x25 &&
+              header[1] == 0x50 &&
+              header[2] == 0x44 &&
+              header[3] == 0x46 &&
+              header[4] == 0x2D;
+          if (!isPdf) throw StateError('Receipt PDF unavailable');
+        } finally {
+          await raf.close();
+        }
+
+        final target = File(filePath);
+        if (await target.exists()) await target.delete();
+        await file.rename(filePath);
+        return filePath;
+      } on DioException catch (e) {
+        lastDioError = e;
+        try {
+          final tmp = File(tmpPath);
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+        final code = e.response?.statusCode;
+        if (code == 404 || code == 405) {
+          continue; // try next candidate
+        }
+        rethrow;
+      } catch (_) {
+        try {
+          final tmp = File(tmpPath);
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+        rethrow;
+      }
     }
 
-    final bytes = await buildReceiptPdfBytes(
-      childName: childName,
-      rollNumber: rollNumber,
-      className: className,
-      fee: fee,
-      parentName: parentName,
-    );
-    await File(filePath).writeAsBytes(bytes, flush: true);
-    return filePath;
+    if (lastDioError != null) {
+      throw StateError('Receipt PDF unavailable');
+    }
+    throw StateError('Receipt PDF unavailable');
   }
 
   static Future<Uint8List> buildReceiptPdfBytes({
@@ -523,10 +586,12 @@ class FeePaymentService {
     final pdf = pw.Document();
     final safeAmount = fee.amountLabel.replaceAll('₹', 'Rs. ');
     final receiptNo = fee.receiptNo ?? 'REC-$rollNumber-001';
-    final paidDate = fee.paidDate ?? DateFormat('dd MMM yyyy').format(DateTime.now());
+    final paidDate =
+        fee.paidDate ?? DateFormat('dd MMM yyyy').format(DateTime.now());
     final txnId = fee.transactionId ?? 'TXN-IA-${rollNumber}2026';
-    final guardian =
-        (parentName != null && parentName.trim().isNotEmpty) ? parentName : 'Parent / Guardian';
+    final guardian = (parentName != null && parentName.trim().isNotEmpty)
+        ? parentName
+        : 'Parent / Guardian';
 
     pw.ImageProvider? logoImage;
     try {
@@ -654,7 +719,8 @@ class FeePaymentService {
                 color: PdfColors.white,
                 fontSize: 11,
               ),
-              headerDecoration: const pw.BoxDecoration(color: PdfColors.teal700),
+              headerDecoration:
+                  const pw.BoxDecoration(color: PdfColors.teal700),
               cellPadding: const pw.EdgeInsets.all(10),
               cellStyle: const pw.TextStyle(fontSize: 11),
               cellAlignments: {
@@ -717,19 +783,16 @@ class FeePaymentService {
     required FeeItemRecord fee,
     String? parentName,
   }) async {
+    final file = File(filePath);
+    if (!await file.exists()) {
+      throw StateError('Receipt PDF unavailable');
+    }
     final result = await OpenFilex.open(filePath);
     if (result.type != ResultType.done) {
-      final bytes = await File(filePath).exists()
-          ? await File(filePath).readAsBytes()
-          : await buildReceiptPdfBytes(
-              childName: childName,
-              rollNumber: rollNumber,
-              className: className,
-              fee: fee,
-              parentName: parentName,
-            );
-      final cleanReceipt = (fee.receiptNo ?? fee.id)
-          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      // Fallback: share the already-downloaded verified PDF (no regeneration).
+      final bytes = await file.readAsBytes();
+      final cleanReceipt =
+          (fee.receiptNo ?? fee.id).replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       await Printing.sharePdf(
         bytes: bytes,
         filename: 'IntelliAttend_Receipt_$cleanReceipt.pdf',

@@ -1930,7 +1930,7 @@ class SubjectReportData {
     return SubjectReportData(
       name: (json['name'] ?? '').toString(),
       code: (json['code'] ?? '').toString(),
-      grade: (json['grade'] ?? 'A1').toString(),
+      grade: (json['grade'] ?? '--').toString(),
       totalMarks: parseInt(json['total_marks']),
       maxMarks: parseInt(json['max_marks'], 100),
       summaryDetails: (json['summary_details'] ?? '').toString(),
@@ -1980,12 +1980,12 @@ class ParentReportCard {
         .toList();
 
     return ParentReportCard(
-      termLabel: (json['term_label'] ?? 'Term 1 Assessment').toString(),
+      termLabel: (json['term_label'] ?? 'Report Card').toString(),
       overallPercentage: parseDouble(json['overall_percentage']),
-      overallGrade: (json['overall_grade'] ?? 'A1').toString(),
-      classRank: (json['class_rank'] ?? '—').toString(),
+      overallGrade: (json['overall_grade'] ?? '--').toString(),
+      classRank: (json['class_rank'] ?? '--').toString(),
       attendancePercentage: parseDouble(json['attendance_percentage']),
-      nextExamDate: (json['next_exam_date'] ?? 'TBA').toString(),
+      nextExamDate: (json['next_exam_date'] ?? '--').toString(),
       subjects: parsedSubjects,
     );
   }

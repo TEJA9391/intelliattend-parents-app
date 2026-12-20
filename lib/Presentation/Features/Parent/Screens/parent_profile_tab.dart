@@ -354,7 +354,7 @@ class ParentProfileTab extends StatelessWidget {
                 _buildInteractiveTile(
                   context,
                   icon: Icons.timeline_rounded,
-                  title: 'Your Timeline',
+                  title: 'Trip Timeline',
                   subtitle: 'Trip history and activity log',
                   onTap: () {
                     Navigator.push(

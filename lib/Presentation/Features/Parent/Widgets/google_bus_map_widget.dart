@@ -48,7 +48,8 @@ class GoogleBusMapWidget extends StatefulWidget {
 class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
     with TickerProviderStateMixin {
   late final MapController _internalMapController;
-  MapController get _mapController => widget.mapController ?? _internalMapController;
+  MapController get _mapController =>
+      widget.mapController ?? _internalMapController;
 
   late final AnimationController _pulseController;
   late final Animation<double> _pulseAnimation;
@@ -61,6 +62,7 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
   List<LatLng> _plannedRoute = const <LatLng>[];
   String? _plannedRouteKey;
   bool _plannedRouteFetching = false;
+  bool _userInteracted = false;
 
   @override
   void initState() {
@@ -113,15 +115,9 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
           milliseconds: widget.transit.updateIntervalMs.clamp(900, 3000),
         );
         _moveController.forward(from: 0);
-        if (widget.autoFollow) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) {
-              try {
-                _mapController.move(newLoc, _mapController.camera.zoom);
-              } catch (_) {}
-            }
-          });
-        }
+        // Camera is intentionally NOT moved on bus updates. The route is
+        // fitted once per trip (_maybeFitRoute); afterwards the user owns
+        // the camera (smooth native pinch/pan, no tile churn, no jumps).
       }
     }
   }
@@ -130,8 +126,10 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
     if (_animFromLoc == null || _animToLoc == null) return null;
     final t = Curves.easeOutCubic.transform(_moveController.value);
     return LatLng(
-      _animFromLoc!.latitude + (_animToLoc!.latitude - _animFromLoc!.latitude) * t,
-      _animFromLoc!.longitude + (_animToLoc!.longitude - _animFromLoc!.longitude) * t,
+      _animFromLoc!.latitude +
+          (_animToLoc!.latitude - _animFromLoc!.latitude) * t,
+      _animFromLoc!.longitude +
+          (_animToLoc!.longitude - _animFromLoc!.longitude) * t,
     );
   }
 
@@ -168,12 +166,14 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
 
   void _zoomIn() {
     final currentZoom = _mapController.camera.zoom;
-    _mapController.move(_mapController.camera.center, (currentZoom + 1).clamp(3.0, 19.0));
+    _mapController.move(
+        _mapController.camera.center, (currentZoom + 1).clamp(3.0, 19.0));
   }
 
   void _zoomOut() {
     final currentZoom = _mapController.camera.zoom;
-    _mapController.move(_mapController.camera.center, (currentZoom - 1).clamp(3.0, 19.0));
+    _mapController.move(
+        _mapController.camera.center, (currentZoom - 1).clamp(3.0, 19.0));
   }
 
   void _toggleTileProvider() {
@@ -204,10 +204,13 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
   /// (otherwise the map stays zoomed on the stationary bus at pickup).
   void _maybeFitRoute(LatLng? origin, LatLng? destination) {
     if (origin == null || destination == null) return;
-    if (!widget.autoFollow) return;
-    final key =
-        '${widget.transit.tripId ?? ''}|${widget.transit.destinationType.name}|'
-        '${destination.latitude.toStringAsFixed(4)},${destination.longitude.toStringAsFixed(4)}';
+    if (!widget.autoFollow || _userInteracted) return;
+    // Fit once per trip only. Destination coordinates in the key caused
+    // repeated refits (visible zoom-out jumps) whenever they jittered.
+    final tripId = (widget.transit.tripId ?? '').trim();
+    final key = tripId.isNotEmpty
+        ? 'trip:$tripId'
+        : '${widget.transit.destinationType.name}|${widget.transit.boardedAt.millisecondsSinceEpoch}';
     if (_lastFittedTripKey == key) return;
     _lastFittedTripKey = key;
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -262,49 +265,42 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
         children: [
           // 1. The Interactive Flutter Map Layer (Google Maps Tiles)
           AnimatedBuilder(
-            animation: Listenable.merge([_pulseAnimation, _moveController]),
+            animation: _moveController,
             builder: (context, _) {
               final animatedBusLoc = _currentAnimatedBusLoc() ?? busLoc;
-              final roadPoints = startLoc != null
-                  ? RoadRouteService.instance.getRouteOrFallback(
-                      startLoc,
-                      animatedBusLoc,
-                      targetBus: busLoc,
-                      tripId: widget.transit.tripId,
-                      isMoving: widget.transit.isVehicleMoving,
-                      onUpdated: () {
-                        if (mounted) setState(() {});
-                      },
-                    )
-                  : const <LatLng>[];
-              // Planned road route (origin -> destination) via OSRM.
-              List<LatLng> plannedRoadPoints = const <LatLng>[];
-              if (startLoc != null && destLoc != null && roadPoints.length < 2) {
-                final routeKey =
-                    '${widget.transit.tripId ?? ''}|${widget.transit.destinationType.name}';
-                if (_plannedRouteKey != routeKey) {
-                  _plannedRoute = const <LatLng>[];
-                  _plannedRouteKey = routeKey;
-                  _plannedRouteFetching = false;
-                }
-                if (_plannedRoute.length >= 2) {
-                  plannedRoadPoints = _plannedRoute;
-                } else if (!_plannedRouteFetching) {
-                  _plannedRouteFetching = true;
-                  RoadRouteService.instance.fetchRouteBetween(startLoc, destLoc).then((pts) {
-                    if (mounted && pts.length >= 2) {
-                      setState(() => _plannedRoute = pts);
-                    }
+              // Stable planned route (origin -> destination), fetched once per
+              // trip. The polyline never changes between frames; only the bus
+              // puck animates. (Previously getRouteOrFallback(start->moving bus)
+              // ran every frame, refetching OSRM and flickering the line.)
+              if (startLoc != null && destLoc != null) {
+                // Ignore degenerate destination (same as pickup) to avoid
+                // route flicker when backend payload flips destination coords.
+                if (approxDegreeDistance(startLoc, destLoc) >= 0.0015) {
+                  final routeKey =
+                      '${widget.transit.tripId ?? ''}|${widget.transit.destinationType.name}|'
+                      '${startLoc.latitude.toStringAsFixed(3)},${startLoc.longitude.toStringAsFixed(3)}|'
+                      '${destLoc.latitude.toStringAsFixed(3)},${destLoc.longitude.toStringAsFixed(3)}';
+                  if (_plannedRouteKey != routeKey) {
+                    _plannedRoute = const <LatLng>[];
+                    _plannedRouteKey = routeKey;
                     _plannedRouteFetching = false;
-                  });
+                  }
+                  if (_plannedRoute.length < 2 && !_plannedRouteFetching) {
+                    _plannedRouteFetching = true;
+                    RoadRouteService.instance
+                        .fetchRouteBetween(startLoc, destLoc)
+                        .then((pts) {
+                      if (mounted && pts.length >= 2) {
+                        setState(() => _plannedRoute = pts);
+                      }
+                      _plannedRouteFetching = false;
+                    });
+                  }
                 }
               }
-              // Only move the bus symbol when a real road/track line is established.
-              // Prevents jitter/off-road jumps when the blue line is missing.
-              final hasEstablishedRoute = roadPoints.length >= 2;
-              final busDisplayLoc = (hasEstablishedRoute && widget.transit.isVehicleMoving)
-                  ? animatedBusLoc
-                  : (startLoc ?? busLoc);
+              // The puck always shows the real (animated) GPS position.
+              final busDisplayLoc = animatedBusLoc;
+              final hasEstablishedRoute = _plannedRoute.length >= 2;
               return FlutterMap(
                 mapController: _mapController,
                 options: MapOptions(
@@ -314,6 +310,7 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
                   maxZoom: 19.0,
                   onPositionChanged: (camera, hasGesture) {
                     if (hasGesture) {
+                      _userInteracted = true;
                       widget.onUserPan?.call();
                     }
                   },
@@ -332,26 +329,13 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
                     tileProvider: NetworkTileProvider(),
                   ),
 
-                  // Clean road-following Google Maps blue polyline when moving >= 15m
-                  if (roadPoints.length >= 2)
+                  // Stable road route origin -> destination (fetched once per
+                  // trip). Blue line shrinks as the bus approaches destination.
+                  if (_plannedRoute.length >= 2)
                     PolylineLayer(
-                      polylines: buildGoogleRoadPolylines(roadPoints),
-                    ),
-
-                  // Route line from pickup to destination (always visible).
-                  if (startLoc != null && destLoc != null && roadPoints.length < 2)
-                    PolylineLayer(
-                      polylines: _plannedRoute.length >= 2
-                          ? buildGoogleRoadPolylines(_plannedRoute)
-                          : [
-                              Polyline(
-                                points: [startLoc, destLoc],
-                                strokeWidth: 4,
-                                color: const Color(0xFF10B981),
-                                strokeCap: StrokeCap.round,
-                                strokeJoin: StrokeJoin.round,
-                              ),
-                            ],
+                      polylines: buildGoogleRoadPolylines(
+                        remainingRouteFromBus(_plannedRoute, busDisplayLoc),
+                      ),
                     ),
 
                   // Google Maps-style spots: Origin Pickup, Destination, Live Bus
@@ -381,11 +365,15 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
                         point: busDisplayLoc,
                         width: 68,
                         height: 68,
-                        child: GoogleLiveBusPuck(
-                          pulseValue: _pulseAnimation.value,
-                          bearingDegrees: _bearingDegrees,
-                          isMoving: hasEstablishedRoute && widget.transit.isVehicleMoving,
-                          puckSize: 38,
+                        child: AnimatedBuilder(
+                          animation: _pulseAnimation,
+                          builder: (context, _) => GoogleLiveBusPuck(
+                            pulseValue: _pulseAnimation.value,
+                            bearingDegrees: _bearingDegrees,
+                            isMoving: hasEstablishedRoute &&
+                                widget.transit.isVehicleMoving,
+                            puckSize: 38,
+                          ),
                         ),
                       ),
                     ],
@@ -395,117 +383,124 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
             },
           ),
 
-        // 2. Map Provider Badge (Only shown if controls are enabled)
-        if (widget.showControls)
-          Positioned(
-            left: 10,
-            bottom: 10,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.15),
-                  width: 0.8,
+          // 2. Map Provider Badge (Only shown if controls are enabled)
+          if (widget.showControls)
+            Positioned(
+              left: 10,
+              bottom: 10,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.15),
+                    width: 0.8,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.public_rounded,
+                        size: 11, color: Color(0xFF2DD4BF)),
+                    const SizedBox(width: 4),
+                    Text(
+                      _tileProviderLabel(),
+                      style: GoogleFonts.inter(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              child: Row(
+            ),
+
+          // 3. Floating Interactive Controls (Only shown if showControls is true)
+          if (widget.showControls)
+            Positioned(
+              right: 10,
+              bottom: 10,
+              child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(Icons.public_rounded, size: 11, color: Color(0xFF2DD4BF)),
-                  const SizedBox(width: 4),
-                  Text(
-                    _tileProviderLabel(),
-                    style: GoogleFonts.inter(
-                      fontSize: 9.5,
-                      fontWeight: FontWeight.w700,
-                      color: Colors.white,
+                  // Recenter on bus
+                  _buildMapControlBtn(
+                    icon: Icons.my_location_rounded,
+                    onTap: _recenterOnBus,
+                    tooltip: 'Center on Bus',
+                    isPrimary: true,
+                  ),
+                  const SizedBox(height: 6),
+
+                  // Zoom controls group
+                  Container(
+                    decoration: BoxDecoration(
+                      color: isDark ? const Color(0xFF121212) : Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.1)
+                            : const Color(0xFFCBD5E1),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black
+                              .withValues(alpha: isDark ? 0.35 : 0.1),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      children: [
+                        _buildSmallIconButton(
+                          icon: Icons.add_rounded,
+                          onTap: _zoomIn,
+                          tooltip: 'Zoom In',
+                          isDark: isDark,
+                        ),
+                        Divider(
+                          height: 1,
+                          thickness: 0.8,
+                          color: isDark
+                              ? Colors.white.withValues(alpha: 0.1)
+                              : const Color(0xFFE2E8F0),
+                        ),
+                        _buildSmallIconButton(
+                          icon: Icons.remove_rounded,
+                          onTap: _zoomOut,
+                          tooltip: 'Zoom Out',
+                          isDark: isDark,
+                        ),
+                      ],
                     ),
                   ),
+                  const SizedBox(height: 6),
+
+                  // Toggle Tile Provider (Google / Satellite / OSM)
+                  _buildMapControlBtn(
+                    icon: Icons.layers_outlined,
+                    onTap: _toggleTileProvider,
+                    tooltip: 'Switch Map Layer',
+                    isDark: isDark,
+                  ),
+
+                  // Fullscreen Map Button
+                  if (widget.onFullscreenTap != null) ...[
+                    const SizedBox(height: 6),
+                    _buildMapControlBtn(
+                      icon: Icons.open_in_full_rounded,
+                      onTap: widget.onFullscreenTap!,
+                      tooltip: 'Fullscreen Map',
+                      isDark: isDark,
+                    ),
+                  ],
                 ],
               ),
             ),
-          ),
-
-        // 3. Floating Interactive Controls (Only shown if showControls is true)
-        if (widget.showControls)
-          Positioned(
-            right: 10,
-            bottom: 10,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // Recenter on bus
-                _buildMapControlBtn(
-                  icon: Icons.my_location_rounded,
-                  onTap: _recenterOnBus,
-                  tooltip: 'Center on Bus',
-                  isPrimary: true,
-                ),
-                const SizedBox(height: 6),
-
-                // Zoom controls group
-                Container(
-                  decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF121212) : Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: isDark ? Colors.white.withValues(alpha: 0.1) : const Color(0xFFCBD5E1),
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.1),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    children: [
-                      _buildSmallIconButton(
-                        icon: Icons.add_rounded,
-                        onTap: _zoomIn,
-                        tooltip: 'Zoom In',
-                        isDark: isDark,
-                      ),
-                      Divider(
-                        height: 1,
-                        thickness: 0.8,
-                        color: isDark ? Colors.white.withValues(alpha: 0.1) : const Color(0xFFE2E8F0),
-                      ),
-                      _buildSmallIconButton(
-                        icon: Icons.remove_rounded,
-                        onTap: _zoomOut,
-                        tooltip: 'Zoom Out',
-                        isDark: isDark,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 6),
-
-                // Toggle Tile Provider (Google / Satellite / OSM)
-                _buildMapControlBtn(
-                  icon: Icons.layers_outlined,
-                  onTap: _toggleTileProvider,
-                  tooltip: 'Switch Map Layer',
-                  isDark: isDark,
-                ),
-
-                // Fullscreen Map Button
-                if (widget.onFullscreenTap != null) ...[
-                  const SizedBox(height: 6),
-                  _buildMapControlBtn(
-                    icon: Icons.open_in_full_rounded,
-                    onTap: widget.onFullscreenTap!,
-                    tooltip: 'Fullscreen Map',
-                    isDark: isDark,
-                  ),
-                ],
-              ],
-            ),
-          ),
         ],
       ),
     );
@@ -534,7 +529,9 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
             border: Border.all(
               color: isPrimary
                   ? const Color(0xFF2DD4BF)
-                  : (isDark ? Colors.white.withValues(alpha: 0.1) : const Color(0xFFCBD5E1)),
+                  : (isDark
+                      ? Colors.white.withValues(alpha: 0.1)
+                      : const Color(0xFFCBD5E1)),
               width: 1,
             ),
             boxShadow: [
@@ -548,9 +545,7 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
           child: Icon(
             icon,
             size: 19,
-            color: isPrimary
-                ? Colors.black
-                : const Color(0xFF2DD4BF),
+            color: isPrimary ? Colors.black : const Color(0xFF2DD4BF),
           ),
         ),
       ),

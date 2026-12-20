@@ -71,57 +71,64 @@ class ForceLogoutService {
         : message.trim();
 
     try {
-      // 1. Stop realtime traffic first so queued callbacks cannot repopulate
-      //    state while we are wiping it.
-      try {
-        WebSocketService().disconnect();
-      } catch (_) {}
-
-      // 2. Revoke the Firebase session. Server-issued parent tokens are cleared
-      //    by ParentSecureStorage below.
-      try {
-        await FirebaseAuth.instance.signOut();
-      } catch (_) {}
-
-      // 3. Wipe encrypted and plaintext persistence, including the Hive
-      //    encryption key, JWTs, cached children, health records and drafts.
-      try {
-        await PersistenceService.clearBackendToken();
-      } catch (_) {}
-      try {
-        await PersistenceService().clearAllData();
-      } catch (_) {}
-      try {
-        await ParentSecureStorage.clearAll();
-      } catch (_) {}
-      try {
-        await FacultyService.resetToDefaults();
-      } catch (_) {}
-
-      // 4. Remove the hardware-bound signing key. A revoked or compromised
-      //    device must re-enroll before it can sign requests again.
-      try {
-        await HardwareService.deleteKeyPair();
-      } catch (_) {}
-      try {
-        HardwareService.clearCache();
-      } catch (_) {}
-      try {
-        await KeyEnrollmentService.clearLocalState();
-      } catch (_) {}
-
-      // 5. Remove the local login flag explicitly in case prefs.clear() was
-      //    partially blocked by the platform.
-      try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.remove('is_logged_in');
-      } catch (_) {}
+      await wipeLocalState();
 
       _pendingNotice = notice;
       _navigateToLogin(notice);
     } finally {
       _isExecuting = false;
     }
+  }
+
+  /// Shared wipe function used by both server-driven force logout (401) and
+  /// user-initiated logout. Clears all local session state in a fixed order.
+  /// Does NOT perform network calls or navigation — callers handle those.
+  Future<void> wipeLocalState() async {
+    // 1. Stop realtime traffic first so queued callbacks cannot repopulate
+    //    state while we are wiping it.
+    try {
+      WebSocketService().disconnect();
+    } catch (_) {}
+
+    // 2. Revoke the Firebase session. Server-issued parent tokens are cleared
+    //    by ParentSecureStorage below.
+    try {
+      await FirebaseAuth.instance.signOut();
+    } catch (_) {}
+
+    // 3. Wipe encrypted and plaintext persistence, including the Hive
+    //    encryption key, JWTs, cached children, health records and drafts.
+    try {
+      await PersistenceService.clearBackendToken();
+    } catch (_) {}
+    try {
+      await PersistenceService().clearAllData();
+    } catch (_) {}
+    try {
+      await ParentSecureStorage.clearAll();
+    } catch (_) {}
+    try {
+      await FacultyService.resetToDefaults();
+    } catch (_) {}
+
+    // 4. Remove the hardware-bound signing key. A revoked or compromised
+    //    device must re-enroll before it can sign requests again.
+    try {
+      await HardwareService.deleteKeyPair();
+    } catch (_) {}
+    try {
+      HardwareService.clearCache();
+    } catch (_) {}
+    try {
+      await KeyEnrollmentService.clearLocalState();
+    } catch (_) {}
+
+    // 5. Remove the local login flag explicitly in case prefs.clear() was
+    //    partially blocked by the platform.
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('is_logged_in');
+    } catch (_) {}
   }
 
   String _defaultMessage(ForceLogoutReason reason) {

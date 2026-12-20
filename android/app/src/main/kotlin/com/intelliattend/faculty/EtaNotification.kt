@@ -74,9 +74,15 @@ object EtaNotification {
             "$title · $eta"
         }
 
-        // Show the SAME full ETA card in collapsed and expanded states so the
-        // lock screen/shade always shows the designed card (green ETA, driver,
-        // call button, progress bar) — identical to the in-app card.
+        // Collapsed: compact card (status + subtitle + progress bar) that
+        // fits the system height limit without clipping.
+        val collapsedView = RemoteViews(context.packageName, R.layout.notification_eta_collapsed).apply {
+            setTextViewText(R.id.eta_collapsed_status, statusText)
+            setTextViewText(R.id.eta_collapsed_subtitle, collapsedTitle)
+            setImageViewBitmap(R.id.eta_progress_image, bitmap)
+        }
+
+        // Expanded: full ETA card (green ETA, driver, call button, bar).
         val card = RemoteViews(context.packageName, R.layout.notification_eta).apply {
             setTextViewText(R.id.eta_status, statusText)
             setTextViewText(R.id.eta_subtitle, title)
@@ -127,7 +133,7 @@ object EtaNotification {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             // No DecoratedCustomViewStyle: our RemoteViews carry their own
             // background. Decorated style double-draws (box-inside-box).
-            .setCustomContentView(card)
+            .setCustomContentView(collapsedView)
             .setCustomBigContentView(card)
 
         if (completed) {

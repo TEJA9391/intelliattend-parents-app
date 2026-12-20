@@ -10,3 +10,9 @@
 # Optional: General Gson rules often recommended for this plugin
 -dontwarn sun.misc.**
 -keep class com.dexterous.** { *; }
+
+# Firebase / Play Services (keep public API surface; consumer rules also provided by SDK)
+-keep class com.google.firebase.** { public *; }
+-keep class com.google.android.gms.** { public *; }
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**

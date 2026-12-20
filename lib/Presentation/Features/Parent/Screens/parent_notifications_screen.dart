@@ -23,7 +23,7 @@ class _ParentNotificationsScreenState extends State<ParentNotificationsScreen> {
   bool _filterUnreadOnly = false;
   String? _filterChildId; // null = All Wards
   bool _showArchivedOnly = false;
-  final Set<String> _expandedIds = {};
+
 
   Future<void> _makePhoneCall(String phone, String name) async {
     HapticFeedback.lightImpact();
@@ -420,7 +420,6 @@ class _ParentNotificationsScreenState extends State<ParentNotificationsScreen> {
       return true;
     }).toList();
 
-    final unreadCount = controller.unreadNotificationsCount;
     final archivedCount = controller.archivedNotificationsCount;
 
     return Scaffold(
@@ -430,6 +429,7 @@ class _ParentNotificationsScreenState extends State<ParentNotificationsScreen> {
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         leading: IconButton(
+          tooltip: 'Back',
           icon: Icon(
             Icons.arrow_back_ios_new_rounded,
             color: AppTheme.text(context),

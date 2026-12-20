@@ -37,6 +37,11 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
   LatLng? _animToLoc;
   double _lastMovementBearing = 0;
 
+  // Stable planned route (origin -> destination), fetched once per trip.
+  String? _routeKey;
+  List<LatLng> _plannedRoute = const <LatLng>[];
+  bool _routeFetching = false;
+
   @override
   void initState() {
     super.initState();
@@ -56,6 +61,7 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
       _animFromLoc = loc;
       _animToLoc = loc;
     }
+    _ensurePlannedRoute(widget.transit);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && widget.transit.hasValidGps) {
         try {
@@ -65,9 +71,33 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
     });
   }
 
+  /// Fetches the full origin -> destination road route once per trip so the
+  /// mini-map polyline is static (no per-frame OSRM refetch / flicker).
+  void _ensurePlannedRoute(StudentBusTransit transit) {
+    final start = resolvePickupSpot(transit);
+    final end = resolveDestinationSpot(transit);
+    if (start == null || end == null) return;
+    // Ignore degenerate/placeholder destination (same as pickup) to avoid
+    // drawing a tiny meaningless line and refetch loops when payload flips.
+    if (approxDegreeDistance(start, end) < 0.0015) return;
+    final key = '${transit.tripId ?? ''}|${transit.destinationType.name}|'
+        '${start.latitude.toStringAsFixed(3)},${start.longitude.toStringAsFixed(3)}|'
+        '${end.latitude.toStringAsFixed(3)},${end.longitude.toStringAsFixed(3)}';
+    if (_routeKey == key) return;
+    _routeKey = key;
+    _plannedRoute = const <LatLng>[];
+    if (_routeFetching) return;
+    _routeFetching = true;
+    RoadRouteService.instance.fetchRouteBetween(start, end).then((pts) {
+      if (!mounted) return;
+      if (pts.length >= 2) setState(() => _plannedRoute = pts);
+    }).whenComplete(() => _routeFetching = false);
+  }
+
   @override
   void didUpdateWidget(covariant UberStyleBusMap oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _ensurePlannedRoute(widget.transit);
     if (!widget.transit.hasValidGps) return;
     if (widget.transit.heading != null) {
       _lastMovementBearing = ((widget.transit.heading! % 360) + 360) % 360;
@@ -89,13 +119,8 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
         milliseconds: widget.transit.updateIntervalMs.clamp(900, 3000),
       );
       _moveController.forward(from: 0);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          try {
-            _mapController.move(newLoc, _mapController.camera.zoom);
-          } catch (_) {}
-        }
-      });
+      // No camera auto-follow on updates; fit is done once per trip.
+      // User owns the camera for smooth pinch/pan/zoom.
     }
   }
 
@@ -156,6 +181,7 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
 
     final busLoc = _getBusLocation();
     final LatLng? pickupPoint = resolvePickupSpot(widget.transit);
+    final LatLng? destPoint = resolveDestinationSpot(widget.transit);
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(14.8),
@@ -163,21 +189,12 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
       child: Stack(
         children: [
           AnimatedBuilder(
-            animation: Listenable.merge([_pulseAnimation, _moveController]),
+            animation: _moveController,
             builder: (context, _) {
               final animatedBusLoc = _currentAnimatedBusLoc() ?? busLoc;
-              final roadPoints = pickupPoint != null
-                  ? RoadRouteService.instance.getRouteOrFallback(
-                      pickupPoint,
-                      animatedBusLoc,
-                      targetBus: busLoc,
-                      tripId: widget.transit.tripId,
-                      isMoving: widget.transit.isVehicleMoving,
-                      onUpdated: () {
-                        if (mounted) setState(() {});
-                      },
-                    )
-                  : const <LatLng>[];
+              // Single stable route (origin -> destination), fetched once
+              // per trip (see _ensurePlannedRoute). No other lines.
+              final roadPoints = _plannedRoute;
               return FlutterMap(
                 mapController: _mapController,
                 options: MapOptions(
@@ -198,7 +215,9 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
                   ),
                   if (roadPoints.length >= 2)
                     PolylineLayer(
-                      polylines: buildGoogleRoadPolylines(roadPoints),
+                      polylines: buildGoogleRoadPolylines(
+                        remainingRouteFromBus(roadPoints, animatedBusLoc),
+                      ),
                     ),
                   MarkerLayer(
                     markers: [
@@ -209,15 +228,31 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
                           height: 22,
                           child: const GooglePickupSpotMarker(size: 22),
                         ),
+                      if (destPoint != null)
+                        Marker(
+                          point: destPoint,
+                          width: 60,
+                          height: 60,
+                          alignment: Alignment.topCenter,
+                          child: GoogleDestinationMarker(
+                            label: widget.transit.destinationType ==
+                                    TransitDestinationType.school
+                                ? 'Campus'
+                                : 'Home',
+                          ),
+                        ),
                       Marker(
                         point: animatedBusLoc,
                         width: 62,
                         height: 62,
-                        child: GoogleLiveBusPuck(
-                          pulseValue: _pulseAnimation.value,
-                          bearingDegrees: _lastMovementBearing,
-                          isMoving: widget.transit.isVehicleMoving,
-                          puckSize: 34,
+                        child: AnimatedBuilder(
+                          animation: _pulseAnimation,
+                          builder: (context, _) => GoogleLiveBusPuck(
+                            pulseValue: _pulseAnimation.value,
+                            bearingDegrees: _lastMovementBearing,
+                            isMoving: widget.transit.isVehicleMoving,
+                            puckSize: 34,
+                          ),
                         ),
                       ),
                     ],

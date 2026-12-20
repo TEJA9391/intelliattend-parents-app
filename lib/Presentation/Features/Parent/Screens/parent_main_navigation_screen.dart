@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:intelli_attend_faculty/Services/app_update_service.dart';
 import 'package:intelli_attend_faculty/Services/permission_service.dart';
 import '../../../../Services/chat_realtime_service.dart';
@@ -12,6 +13,7 @@ import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
 import '../Widgets/fullscreen_bus_map_view.dart';
+import '../Widgets/offline_banner.dart';
 import 'parent_dashboard_tab.dart';
 import 'parent_attendance_tab.dart';
 import 'parent_chat_tab.dart';
@@ -35,6 +37,8 @@ class _ParentMainNavigationScreenState extends State<ParentMainNavigationScreen>
   late final ParentController _parentController;
   StreamSubscription<String>? _transitTapSub;
   bool _isFullscreenMapOpen = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  bool _isConnected = true;
 
   Future<void> _openTransitForChild(String childId) async {
     if (!mounted) return;
@@ -94,12 +98,33 @@ class _ParentMainNavigationScreenState extends State<ParentMainNavigationScreen>
     }
   }
 
+  Future<void> _checkConnectivity() async {
+    final results = await Connectivity().checkConnectivity();
+    if (!mounted) return;
+    setState(() {
+      _isConnected = results.any((r) => r != ConnectivityResult.none);
+    });
+  }
+
+  DateTime? _lastTabRefresh;
   void _onTabChange(int index, [int subTab = 0]) {
     if (_currentIndex == index && _mountedTabs.contains(index)) return;
     setState(() {
       _mountedTabs.add(index);
       _currentIndex = index;
     });
+    // Throttled auto-refresh on tab switch so server data reflects in the app
+    // without manual pull-to-refresh. Only refresh Home (0) and Academics (1).
+    if (index == 0 || index == 1) {
+      final now = DateTime.now();
+      if (_lastTabRefresh == null ||
+          now.difference(_lastTabRefresh!) > const Duration(seconds: 60)) {
+        _lastTabRefresh = now;
+        try {
+          _parentController.refreshData();
+        } catch (_) {}
+      }
+    }
   }
 
   void _handleBackPress() {
@@ -129,6 +154,13 @@ class _ParentMainNavigationScreenState extends State<ParentMainNavigationScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _checkConnectivity();
+    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+      if (!mounted) return;
+      setState(() {
+        _isConnected = results.any((r) => r != ConnectivityResult.none);
+      });
+    });
     _parentController = ParentController();
     if (widget.initialParentName != null &&
         widget.initialParentName!.trim().isNotEmpty) {
@@ -165,6 +197,7 @@ class _ParentMainNavigationScreenState extends State<ParentMainNavigationScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _transitTapSub?.cancel();
+    _connectivitySub?.cancel();
     _parentController.dispose();
     super.dispose();
   }
@@ -219,25 +252,39 @@ class _ParentMainNavigationScreenState extends State<ParentMainNavigationScreen>
           child: Scaffold(
             backgroundColor: AppTheme.bg(context),
             extendBody: true,
-            body: RepaintBoundary(
-              child: IndexedStack(
-                index: _currentIndex,
-                children: [
-                  ParentDashboardTab(onTabChange: _onTabChange),
-                  _mountedTabs.contains(1)
-                      ? const ParentAttendanceTab()
-                      : const SizedBox.shrink(),
-                  _mountedTabs.contains(2)
-                      ? const ParentChatTab()
-                      : const SizedBox.shrink(),
-                  _mountedTabs.contains(3)
-                      ? const ParentNoticesFacultyTab()
-                      : const SizedBox.shrink(),
-                  _mountedTabs.contains(4)
-                      ? const ParentProfileTab()
-                      : const SizedBox.shrink(),
-                ],
-              ),
+            body: Stack(
+              children: [
+                RepaintBoundary(
+                  child: IndexedStack(
+                    index: _currentIndex,
+                    children: [
+                      ParentDashboardTab(onTabChange: _onTabChange),
+                      _mountedTabs.contains(1)
+                          ? const ParentAttendanceTab()
+                          : const SizedBox.shrink(),
+                      _mountedTabs.contains(2)
+                          ? const ParentChatTab()
+                          : const SizedBox.shrink(),
+                      _mountedTabs.contains(3)
+                          ? const ParentNoticesFacultyTab()
+                          : const SizedBox.shrink(),
+                      _mountedTabs.contains(4)
+                          ? const ParentProfileTab()
+                          : const SizedBox.shrink(),
+                    ],
+                  ),
+                ),
+                if (!_isConnected && _currentIndex != 0)
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: SafeArea(
+                      bottom: false,
+                      child: OfflineBanner(isOffline: true),
+                    ),
+                  ),
+              ],
             ),
             bottomNavigationBar: RepaintBoundary(
               child: _buildFloatingPillNav(context, isDark),

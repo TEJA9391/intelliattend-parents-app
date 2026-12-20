@@ -102,10 +102,7 @@ class _TripTimelineCardState extends State<TripTimelineCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Trip Timeline',
-              style: TextStyle(
-                  fontSize: 15, fontWeight: FontWeight.w700, color: textPrimary)),
-          const SizedBox(height: 8),
+
           if (events.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),

@@ -206,6 +206,8 @@ class RoadRouteService {
           '?overview=full&geometries=geojson';
       final response = await _dio.get<dynamic>(url);
       final parsed = parseOsrmGeoJson(response.data);
+      debugPrint(
+          '[RoadRoute] fetchRouteBetween ${start.latitude},${start.longitude} -> ${end.latitude},${end.longitude} pts=${parsed.length} first=${parsed.isEmpty ? '-' : '${parsed.first.latitude},${parsed.first.longitude}'} last=${parsed.isEmpty ? '-' : '${parsed.last.latitude},${parsed.last.longitude}'}');
       return parsed.length >= 2 ? parsed : const <LatLng>[];
     } catch (e) {
       debugPrint('[RoadRouteService] fetchRouteBetween fallback: $e');

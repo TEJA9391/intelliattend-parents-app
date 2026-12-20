@@ -51,7 +51,12 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
-    )..repeat();
+    );
+    // Respect reduced-motion accessibility setting: no pulsing when disabled.
+    final reduceMotion = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.reduceMotion;
+    if (!reduceMotion) {
+      _pulseController.repeat();
+    }
 
     _pulseAnimation = CurvedAnimation(
       parent: _pulseController,

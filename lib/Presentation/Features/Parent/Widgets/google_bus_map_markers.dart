@@ -28,7 +28,8 @@ double computeBearingDegrees(LatLng from, LatLng to) {
 
 /// Approximate angular degree distance squared/Euclidean for small-scale deltas.
 double approxDegreeDistance(LatLng a, LatLng b) {
-  final dx = (b.longitude - a.longitude) * cos((a.latitude + b.latitude) * pi / 360);
+  final dx =
+      (b.longitude - a.longitude) * cos((a.latitude + b.latitude) * pi / 360);
   final dy = b.latitude - a.latitude;
   return sqrt(dx * dx + dy * dy);
 }
@@ -119,6 +120,54 @@ class GoogleDestinationMarker extends StatelessWidget {
 }
 
 /// Google Maps-style blue road casing + inner stroke rendered beneath markers.
+/// Returns the remaining route from the bus's nearest point on [route] to the
+/// destination (end of route). Used to "shrink" the blue line as the bus
+/// approaches. Pure local math — no network, no refetch.
+List<LatLng> remainingRouteFromBus(List<LatLng> route, LatLng bus) {
+  if (route.length < 2) return route;
+  // Find nearest segment.
+  var bestIdx = 0;
+  var bestT = 0.0;
+  var bestDist = double.infinity;
+  for (var i = 0; i < route.length - 1; i++) {
+    final a = route[i];
+    final b = route[i + 1];
+    final dx = b.longitude - a.longitude;
+    final dy = b.latitude - a.latitude;
+    final len2 = dx * dx + dy * dy;
+    double t = 0.0;
+    if (len2 > 0) {
+      t = (((bus.longitude - a.longitude) * dx +
+                  (bus.latitude - a.latitude) * dy) /
+              len2)
+          .clamp(0.0, 1.0);
+    }
+    final px = a.longitude + dx * t;
+    final py = a.latitude + dy * t;
+    final ddx = bus.longitude - px;
+    final ddy = bus.latitude - py;
+    final d = ddx * ddx + ddy * ddy;
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+      bestT = t;
+    }
+  }
+  // Don't snap when bus is far off-route (> ~300m in deg^2 approx).
+  if (bestDist > 0.00002) return route;
+  final a = route[bestIdx];
+  final b = route[bestIdx + 1];
+  final snapped = LatLng(
+    a.latitude + (b.latitude - a.latitude) * bestT,
+    a.longitude + (b.longitude - a.longitude) * bestT,
+  );
+  final out = <LatLng>[snapped];
+  for (var i = bestIdx + 1; i < route.length; i++) {
+    out.add(route[i]);
+  }
+  return out.length >= 2 ? out : route;
+}
+
 List<Polyline> buildGoogleRoadPolylines(List<LatLng> points) {
   if (points.length < 2) return const <Polyline>[];
   return [
@@ -362,10 +411,9 @@ class GoogleSpeedometerBadge extends StatelessWidget {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
-              color: (isMoving
-                      ? const Color(0xFF10B981)
-                      : const Color(0xFFF59E0B))
-                  .withValues(alpha: 0.14),
+              color:
+                  (isMoving ? const Color(0xFF10B981) : const Color(0xFFF59E0B))
+                      .withValues(alpha: 0.14),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
@@ -475,13 +523,15 @@ class _BusFreshnessBadgeState extends State<BusFreshnessBadge> {
   }
 }
 
-
 double _haversineMeters(double lat1, double lng1, double lat2, double lng2) {
   const earthR = 6371000.0;
   final dLat = (lat2 - lat1) * pi / 180;
   final dLng = (lng2 - lng1) * pi / 180;
   final a = sin(dLat / 2) * sin(dLat / 2) +
-      cos(lat1 * pi / 180) * cos(lat2 * pi / 180) * sin(dLng / 2) * sin(dLng / 2);
+      cos(lat1 * pi / 180) *
+          cos(lat2 * pi / 180) *
+          sin(dLng / 2) *
+          sin(dLng / 2);
   return earthR * 2 * atan2(sqrt(a), sqrt(1 - a));
 }
 
@@ -540,7 +590,10 @@ List<TripSplit> derivedTripSplits(StudentBusTransit transit) {
     const times = [128, 121, 134, 118, 126, 119, 131, 122, 124, 117, 129, 123];
     return [
       for (var i = 0; i < times.length; i++)
-        TripSplit(km: i + 1, timeSec: times[i].toDouble(), avgSpeedKph: 3600 / times[i]),
+        TripSplit(
+            km: i + 1,
+            timeSec: times[i].toDouble(),
+            avgSpeedKph: 3600 / times[i]),
     ];
   }
   final totalKm = _trackDistanceKm(transit);

@@ -6,10 +6,10 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 class AppConfig {
   AppConfig._();
 
-  /// Demo/offline auth fallback is active in debug builds, or only when
-  /// explicitly opted in via `--dart-define=ALLOW_DEMO_LOGIN=true`.
+  /// Demo/offline auth fallback is DISABLED by default — no fake data in any
+  /// build. Only enabled with an explicit `--dart-define=ALLOW_DEMO_LOGIN=true`.
   static const bool allowOfflineDemoAuth =
-      kDebugMode || bool.fromEnvironment('ALLOW_DEMO_LOGIN');
+      bool.fromEnvironment('ALLOW_DEMO_LOGIN');
 
   static String get allowedEmailDomain =>
       (dotenv.env['ALLOWED_EMAIL_DOMAIN'] ?? '').trim().toLowerCase();

@@ -174,7 +174,6 @@ class _ParentNotificationDetailScreenState
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final controller = _resolveController(context, listen: true);
     final isFaculty = _notif.senderType == NotificationSenderType.faculty;
 
     // Sender Emblem styling
@@ -213,6 +212,7 @@ class _ParentNotificationDetailScreenState
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         leading: IconButton(
+          tooltip: 'Back',
           icon: Icon(
             Icons.arrow_back_ios_new_rounded,
             color: AppTheme.text(context),

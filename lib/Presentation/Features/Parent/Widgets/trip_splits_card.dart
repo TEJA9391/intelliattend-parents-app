@@ -45,10 +45,7 @@ class _TripSplitsCardState extends State<TripSplitsCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('Splits',
-              style: TextStyle(
-                  fontSize: 15, fontWeight: FontWeight.w700, color: textPrimary)),
-          const SizedBox(height: 8),
+
           if (splits.isEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),

@@ -929,6 +929,17 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   bool isChildVisible(String childId) =>
       _visibleChildIds.isEmpty || _visibleChildIds.contains(childId);
 
+  /// Client-side authorization guard: only accept a childId that belongs to
+  /// the logged-in parent's authorized children. Prevents a poisoned
+  /// FCM/WS/deep-link payload from injecting another parent's child data.
+  /// When _children is empty (not yet loaded), allow (server is authority).
+  bool _isAuthorizedChild(String childId) {
+    final id = childId.trim();
+    if (id.isEmpty) return false;
+    if (_children.isEmpty) return true;
+    return _children.any((c) => c.id == id);
+  }
+
   Future<void> _loadSavedVisibleChildIds() async {
     try {
       final saved = await ParentSecureStorage.readVisibleChildIds();
@@ -1624,7 +1635,8 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _childTransits[childId] = transit;
     _syncLiveTransitPolling();
-    _updateBusTripProgressNotification(childId, transit);
+    _updateBusTripProgressNotification(childId, transit,
+        isInitialRestore: previous == null);
 
     if (transit.isOnBus && confirmedEnd) {
       _reachedAutoExitTimers[childId] ??= Timer(
@@ -1728,7 +1740,8 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
         }
 
         // Keep the Uber-style live notification in sync with every transit update.
-        _updateBusTripProgressNotification(childId, transit);
+        _updateBusTripProgressNotification(childId, transit,
+            isInitialRestore: previous == null);
 
         if (emitLocalPush &&
             SyncFcmHandler.claimTransitNotification(childId, stageKey)) {
@@ -1768,9 +1781,18 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   void _updateBusTripProgressNotification(
-      String childId, StudentBusTransit transit) {
+      String childId, StudentBusTransit transit,
+      {bool isInitialRestore = false}) {
     final confirmedEnd =
         transit.isServerStream ? transit.isConfirmedArrival : transit.isReached;
+
+    // Never post ETA notifications from a stale/cached "arrived" state on
+    // app-open restore — only from a genuine live trip transition.
+    if (isInitialRestore && (confirmedEnd || !transit.isOnBus)) {
+      EtaNotificationBridge.instance.stop();
+      if (childId == _activeChildId) activeEtaCard.value = null;
+      return;
+    }
 
     // Compute progress (0..1) from real movement.
     final startLat = transit.pickupLat;
@@ -1854,8 +1876,9 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     if (!transit.isOnBus || confirmedEnd) {
-      if (confirmedEnd) {
-        // Show completed state once, then stop after a short natural lifecycle via native timeout.
+      // Only announce "arrived" when a live trip genuinely transitioned to
+      // arrived (mid-session). On app-open restore, just stop the notification.
+      if (confirmedEnd && !isInitialRestore) {
         EtaNotificationBridge.instance.update(
           title: etaStatus.title,
           statusText: etaStatus.statusText,
@@ -2322,6 +2345,10 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
       case 'bus_position_update':
       case 'bus_gps_update':
       case 'rfid_tap':
+        if (!_isAuthorizedChild(studentId)) {
+          debugPrint('[ParentAuth] Rejected unauthorized student_id from FCM transit: $studentId');
+          break;
+        }
         final rawPayload = data['transit'] is Map
             ? Map<String, dynamic>.from(data['transit'] as Map)
             : (data['data'] is Map
@@ -2340,9 +2367,17 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
       case 'gate_scan_alert':
         unawaited(_refreshInboxAndNotices());
       case 'attendance_alert':
+        if (!_isAuthorizedChild(studentId)) {
+          debugPrint('[ParentAuth] Rejected unauthorized student_id from WS attendance alert: $studentId');
+          break;
+        }
         unawaited(
             _fetchChildAttendance(studentId).then((_) => notifyListeners()));
       case 'leave_status_updated':
+        if (!_isAuthorizedChild(studentId)) {
+          debugPrint('[ParentAuth] Rejected unauthorized student_id from WS leave update: $studentId');
+          break;
+        }
         unawaited(_fetchChildLeaves(studentId));
       default:
         unawaited(_refreshInboxAndNotices());
@@ -2364,7 +2399,10 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
                 data['student_id'] ??
                 _activeChildId)
             .toString();
-        if (targetChildId.isEmpty) return;
+        if (!_isAuthorizedChild(targetChildId)) {
+          debugPrint('[ParentAuth] Rejected unauthorized child_id from WS transit: $targetChildId');
+          break;
+        }
         final transit = StudentBusTransit.fromJson(targetChildId, rawPayload);
         _applyLiveTransitUpdate(
           targetChildId,
@@ -2475,6 +2513,10 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
             _activeChildId)
         .toString();
     if (targetChildId.isEmpty) return;
+    if (!_isAuthorizedChild(targetChildId)) {
+      debugPrint('[ParentAuth] Rejected unauthorized child_id from WS location: $targetChildId');
+      return;
+    }
 
     final previous = _childTransits[targetChildId];
     final incomingTripId =

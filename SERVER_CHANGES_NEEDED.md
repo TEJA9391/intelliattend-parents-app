@@ -2,6 +2,21 @@
 
 This document lists the backend changes required to support the Parent App's live bus tracking, notification progress, and "Your Timeline" features. These are **not implemented** in this branch. Hand this to the backend developer.
 
+## 0. Security & Authorization Contract (CRITICAL)
+
+The Parent app sends `childId` in path params for 15+ endpoints (students, attendance, fees, leaves, transit, health-record, timetable, homework, mentors, report-cards, avatar, gate-pass). The server **must** enforce:
+
+1. **Parent-child authorization:** The authenticated parent (from JWT/session) must be verified as linked to the requested `childId`. Return 403/404 for any mismatch. Never trust the client's `childId` alone.
+2. **Tenant isolation:** Every query must be scoped to the parent's school/tenant. Cross-institution access must be impossible.
+3. **Object-level authorization:** A parent must never read/write another parent's child data (attendance, fees, transit, health, leaves, etc.).
+4. **Token validation:** Verify the session token on every request; return 401 on expired/invalid. The app clears the session on 401.
+5. **Rate limiting:** On share-token creation, issue submission, payment verify/confirm.
+6. **No fabricated data:** Only send real GPS, ETA, routes, fees, attendance. App shows "Unavailable"/empty when absent.
+
+The client already guards payload `child_id` against the authorized children list (defense in depth) and rejects unknown IDs, but the server is the source of truth.
+
+---
+
 ## 1. Live Bus Trip Progress (for notification + map)
 
 ### Required payload fields in transit response (`/api/v1/parent/students/{id}/transit` or WS `bus_transit_update`)

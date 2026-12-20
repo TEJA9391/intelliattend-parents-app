@@ -49,6 +49,10 @@ app.*.map.json
 google-services.json
 GoogleService-Info.plist
 
+# Local environment / secrets (never commit)
+.env
+.env.*
+
 # Local/Auto-generated
 .flutter-plugins
 .flutter-plugins-dependencies

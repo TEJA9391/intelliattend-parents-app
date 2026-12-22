@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../Presentation/Features/Parent/Models/parent_models.dart';
+import 'time_sync_service.dart';
 
 /// Encrypted storage wrapper for sensitive guardian PII, child linkages,
 /// medical/health records, and device-bound signing secrets.
@@ -31,12 +32,20 @@ class ParentSecureStorage {
   static const String _keyHealthChildIds = 'parent_health_child_ids_v1';
   static const String _keySessionToken = 'parent_session_token_v1';
   static const String _keySessionExpiresAt = 'parent_session_expires_at_v1';
+  static const String _keyAuthSessionId = 'auth_session_id_v1';
   static const String _keyVerifiedAccountUid = 'parent_verified_account_uid';
   static const String _keyLeaveConfirmPin = 'parent_leave_confirm_pin_v1';
+  static const String _keyLeaveConfirmPinV2 = 'parent_leave_confirm_pin_v2';
+  static const String _keyLeavePinFailures = 'parent_leave_pin_failures_v1';
+  static const String _keyLeavePinLockoutUntil =
+      'parent_leave_pin_lockout_until_v1';
+
+  static String? _cachedAuthSessionId;
 
   static const List<String> _sessionKeys = [
     _keySessionToken,
     _keySessionExpiresAt,
+    _keyAuthSessionId,
   ];
 
   static const List<String> legacyGuardianPrefKeys = [
@@ -128,13 +137,43 @@ class ParentSecureStorage {
     final token = await getSessionToken();
     if (token == null || token.trim().isEmpty) return false;
     final expiry = await getSessionExpiresAt();
-    if (expiry != null && !expiry.isAfter(DateTime.now().toUtc())) {
+    // Use the server-anchored monotonic clock so a user changing the device's
+    // wall clock cannot extend an expired cached session.
+    final now = DateTime.fromMillisecondsSinceEpoch(
+      TimeSyncService.syncedNowMs,
+      isUtc: true,
+    );
+    if (expiry != null && !expiry.isAfter(now)) {
       return false;
     }
     return true;
   }
 
+  static Future<void> setAuthSessionId(String? sessionId) async {
+    final normalized = sessionId?.trim();
+    final effective =
+        (normalized == null || normalized.isEmpty) ? null : normalized;
+    _cachedAuthSessionId = effective;
+    await _write(_keyAuthSessionId, effective);
+  }
+
+  static Future<String?> getAuthSessionId() async {
+    if (_cachedAuthSessionId != null && _cachedAuthSessionId!.isNotEmpty) {
+      return _cachedAuthSessionId;
+    }
+    final stored = (await _read(_keyAuthSessionId))?.trim();
+    _cachedAuthSessionId =
+        (stored == null || stored.isEmpty) ? null : stored;
+    return _cachedAuthSessionId;
+  }
+
+  static Future<void> clearAuthSessionId() async {
+    _cachedAuthSessionId = null;
+    await _write(_keyAuthSessionId, null);
+  }
+
   static Future<void> clearSessionToken() async {
+    _cachedAuthSessionId = null;
     await Future.wait(_sessionKeys.map((key) => _write(key, null)));
   }
 
@@ -392,13 +431,38 @@ class ParentSecureStorage {
     }
   }
 
-  static Future<String?> readLeaveConfirmPin() => _read(_keyLeaveConfirmPin);
+  /// Legacy plaintext PIN readback used only for one-time migration to a hash.
+  static Future<String?> readLegacyLeaveConfirmPin() => _read(_keyLeaveConfirmPin);
 
-  static Future<void> writeLeaveConfirmPin(String pin) =>
-      _write(_keyLeaveConfirmPin, pin);
+  static Future<void> clearLegacyLeaveConfirmPin() =>
+      _write(_keyLeaveConfirmPin, null);
+
+  /// Salted hash record (`v2:<salt>:<sha256>`), never a raw PIN.
+  static Future<String?> readLeaveConfirmPinRecord() =>
+      _read(_keyLeaveConfirmPinV2);
+
+  static Future<void> writeLeaveConfirmPinRecord(String record) =>
+      _write(_keyLeaveConfirmPinV2, record);
+
+  static Future<int> readLeavePinFailures() async {
+    final raw = await _read(_keyLeavePinFailures);
+    return int.tryParse(raw ?? '') ?? 0;
+  }
+
+  static Future<void> writeLeavePinFailures(int count) =>
+      _write(_keyLeavePinFailures, count.toString());
+
+  static Future<int?> readLeavePinLockoutUntil() async {
+    final raw = await _read(_keyLeavePinLockoutUntil);
+    return int.tryParse(raw ?? '');
+  }
+
+  static Future<void> writeLeavePinLockoutUntil(int? epochMs) =>
+      _write(_keyLeavePinLockoutUntil, epochMs?.toString());
 
   /// Clears all encrypted parent identity, linkage, health, and cached gate-pass keys.
   static Future<void> clearAll({List<String> childIds = const []}) async {
+    _cachedAuthSessionId = null;
     final trackedHealthIds = await _readTrackedHealthChildIds();
     final allChildIds = {...childIds, ...trackedHealthIds};
     final keysToDelete = <String>[
@@ -406,7 +470,12 @@ class ParentSecureStorage {
       ..._sessionKeys,
       _keyVerifiedAccountUid,
       _keyLeaveConfirmPin,
+      _keyLeaveConfirmPinV2,
+      _keyLeavePinFailures,
+      _keyLeavePinLockoutUntil,
       _keyHealthChildIds,
+      _keyLinkedChildren,
+      _keyVisibleChildIds,
       for (final id in allChildIds) ...[
         'parent_health_record_$id',
         'parent_health_sync_pending_$id',

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -13,8 +14,8 @@ import 'board_readiness_notifier.dart';
 import 'chat_notification_service.dart';
 import 'chat_realtime_service.dart';
 import 'faculty_hydration_service.dart';
-import 'faculty_service.dart';
 import 'notification_service.dart';
+import 'parent_secure_storage.dart';
 
 const Set<String> _parentFcmTypes = {
   'gate_scan_alert',
@@ -40,16 +41,41 @@ Future<void> _showParentBackgroundAlert(
   RemoteMessage message,
   Map<String, dynamic> data,
 ) async {
+  final studentId =
+      (data['student_id'] ?? data['child_id'] ?? 'parent').toString();
+  final type = (data['type'] ?? data['notification_type'] ?? 'parent')
+      .toString()
+      .trim()
+      .toLowerCase();
+  if (type == 'bus_transit_update') {
+    SyncFcmHandler.notifyTransitPayloadOnly(studentId, data);
+    final stageKey = (data['stage'] ??
+            data['status'] ??
+            data['direction'] ??
+            ((data['is_on_bus'] == true ||
+                    data['is_on_bus']?.toString().toLowerCase() == 'true')
+                ? 'boarded'
+                : 'updated'))
+        .toString()
+        .trim()
+        .toLowerCase();
+    if (!SyncFcmHandler.claimTransitNotification(studentId, stageKey)) {
+      return;
+    }
+  }
+  final pickup = (data['pickup_location'] ?? '').toString().trim();
+  final defaultBusTitle = pickup.isNotEmpty
+      ? 'Bus Started from $pickup'
+      : 'Bus Live Tracking Active';
   final title = message.notification?.title ??
       data['title']?.toString() ??
-      'IntelliAttend Parent';
+      (type == 'bus_transit_update' ? defaultBusTitle : 'IntelliAttend Parent');
   final body = message.notification?.body ??
       data['body']?.toString() ??
       data['message']?.toString() ??
-      'New campus update available.';
-  final studentId =
-      (data['student_id'] ?? data['child_id'] ?? 'parent').toString();
-  final type = (data['type'] ?? data['notification_type'] ?? 'parent').toString();
+      (type == 'bus_transit_update'
+          ? 'Your ward tapped RFID on the bus. Tap to view live map.'
+          : 'New campus update available.');
   final service = NotificationService();
   await service.init();
   await service.showSystemNotification(
@@ -62,6 +88,12 @@ Future<void> _showParentBackgroundAlert(
 
 @pragma('vm:entry-point')
 Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
+  try {
+    if (Firebase.apps.isEmpty) {
+      await Firebase.initializeApp();
+    }
+  } catch (_) {}
+
   final data = message.data;
   final type = data['type'] ?? '';
   final action = data['action'] ?? '';
@@ -118,7 +150,12 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   }
 
   if (_isParentNotificationPayload(data)) {
-    await _showParentBackgroundAlert(message, data);
+    // When FCM carries a notification block, Android Play Services displays
+    // it directly in background/killed state. Render locally only for
+    // data-only pushes so notifications never duplicate.
+    if (message.notification == null) {
+      await _showParentBackgroundAlert(message, data);
+    }
     return;
   }
 }
@@ -206,9 +243,64 @@ class SyncFcmHandler {
   static bool _initialized = false;
   static final StreamController<Map<String, dynamic>> _parentEventController =
       StreamController<Map<String, dynamic>>.broadcast();
+  static final StreamController<String> _transitTapController =
+      StreamController<String>.broadcast();
+  static String? _pendingTransitChildId;
+  static final Map<String, Map<String, dynamic>> _cachedTransitPayloads = {};
+  static final Map<String, DateTime> _recentTransitClaims = {};
 
   static Stream<Map<String, dynamic>> get parentEvents =>
       _parentEventController.stream;
+  static Stream<String> get transitTaps => _transitTapController.stream;
+
+  static String? consumePendingTransitChildId() {
+    final id = _pendingTransitChildId;
+    _pendingTransitChildId = null;
+    return id;
+  }
+
+  static bool claimTransitNotification(String childId, String stageKey) {
+    final cleanChild = childId.trim();
+    final cleanStage = stageKey.trim().toLowerCase();
+    if (cleanChild.isEmpty || cleanStage.isEmpty) return true;
+    final key = '${cleanChild}_$cleanStage';
+    final now = DateTime.now();
+    final prev = _recentTransitClaims[key];
+    if (prev != null && now.difference(prev) < const Duration(seconds: 8)) {
+      return false;
+    }
+    _recentTransitClaims[key] = now;
+    return true;
+  }
+
+  static void notifyTransitPayloadOnly(
+    String childId,
+    Map<String, dynamic> payload,
+  ) {
+    final clean = childId.trim();
+    if (clean.isNotEmpty && payload.isNotEmpty) {
+      _cachedTransitPayloads[clean] = Map<String, dynamic>.from(payload);
+    }
+  }
+
+  static void notifyTransitTap(
+    String childId, {
+    Map<String, dynamic>? payload,
+  }) {
+    final clean = childId.trim();
+    if (clean.isEmpty) return;
+    if (payload != null && payload.isNotEmpty) {
+      _cachedTransitPayloads[clean] = Map<String, dynamic>.from(payload);
+    }
+    _pendingTransitChildId = clean;
+    if (!_transitTapController.isClosed) {
+      _transitTapController.add(clean);
+    }
+  }
+
+  static Map<String, dynamic>? consumeTransitPayload(String childId) {
+    return _cachedTransitPayloads.remove(childId.trim());
+  }
 
   /// Immediately registers the current device FCM token after login.
   static Future<void> registerCurrentToken() async {
@@ -225,6 +317,18 @@ class SyncFcmHandler {
     _initialized = true;
 
     final messaging = FirebaseMessaging.instance;
+    try {
+      await messaging.requestPermission(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+      await messaging.setForegroundNotificationPresentationOptions(
+        alert: true,
+        badge: true,
+        sound: true,
+      );
+    } catch (_) {}
 
     FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
 
@@ -303,6 +407,21 @@ class SyncFcmHandler {
       } else if (_isParentNotificationPayload(initialMessage.data)) {
         _parentEventController
             .add(Map<String, dynamic>.from(initialMessage.data));
+        final notifType =
+            (initialMessage.data['type'] ?? initialMessage.data['notification_type'] ?? '')
+                .toString()
+                .toLowerCase();
+        if (notifType == 'bus_transit_update') {
+          final studentId =
+              (initialMessage.data['student_id'] ?? initialMessage.data['child_id'] ?? '')
+                  .toString();
+          if (studentId.isNotEmpty) {
+            notifyTransitTap(
+              studentId,
+              payload: Map<String, dynamic>.from(initialMessage.data),
+            );
+          }
+        }
       }
     }
 
@@ -313,6 +432,21 @@ class SyncFcmHandler {
         NotificationService.onPayloadTap?.call('chat:$conversationId');
       } else if (_isParentNotificationPayload(message.data)) {
         _parentEventController.add(Map<String, dynamic>.from(message.data));
+        final notifType =
+            (message.data['type'] ?? message.data['notification_type'] ?? '')
+                .toString()
+                .toLowerCase();
+        if (notifType == 'bus_transit_update') {
+          final studentId =
+              (message.data['student_id'] ?? message.data['child_id'] ?? '')
+                  .toString();
+          if (studentId.isNotEmpty) {
+            notifyTransitTap(
+              studentId,
+              payload: Map<String, dynamic>.from(message.data),
+            );
+          }
+        }
       }
     });
 
@@ -342,17 +476,31 @@ class SyncFcmHandler {
         await prefs.setString('fcm_token', token);
 
         final user = FirebaseAuth.instance.currentUser;
-        if (user != null) {
+        final hasSession =
+            user != null || await ParentSecureStorage.hasValidSession();
+        if (hasSession) {
           final payload = <String, dynamic>{
             'fcm_token': token,
             'token': token,
             'platform': platform,
             if (deviceId != null) 'device_id': deviceId,
           };
-          await ApiClient().dio.post(
-                '/api/v1/parent/device/fcm-token',
-                data: payload,
-              );
+          try {
+            await ApiClient().dio.post(
+                  '/api/v1/parent/device/fcm-token',
+                  data: payload,
+                );
+          } on DioException catch (e) {
+            final code = e.response?.statusCode;
+            if (code == 404 || code == 405) {
+              await ApiClient().dio.post(
+                    '/api/v1/device/register-token',
+                    data: {'token': token, 'platform': platform},
+                  );
+            } else {
+              rethrow;
+            }
+          }
         }
         if (kDebugMode) debugPrint('FCM token registered.');
         return;

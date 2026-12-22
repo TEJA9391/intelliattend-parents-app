@@ -251,7 +251,7 @@ class TimeSyncService {
 
   static Dio _buildDefaultDio() {
     final baseUrl = dotenv.env['API_BASE_URL'] ??
-        'https://api-dev.balaseetharamanjaneyulu.com';
+        'http://192.168.1.62:8000';
     return Dio(BaseOptions(
       baseUrl: baseUrl,
       connectTimeout: const Duration(seconds: 5),

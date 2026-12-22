@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Data/Models/Auth/registration_models.dart';
+import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
 
 abstract class IAuthRepository {
   Future<AuthStatusResponse> checkAuthStatus();
@@ -100,7 +101,15 @@ class AuthRepository implements IAuthRepository {
           if (fcmToken != null) 'fcm_token': fcmToken,
         },
       );
-      return VerifySessionResponse.fromJson(response.data);
+      final parsed = VerifySessionResponse.fromJson(
+        response.data is Map
+            ? Map<String, dynamic>.from(response.data as Map)
+            : const <String, dynamic>{},
+      );
+      if (parsed.isAuthenticated && parsed.sessionId != null) {
+        await ParentSecureStorage.setAuthSessionId(parsed.sessionId);
+      }
+      return parsed;
     } on DioException catch (e) {
       if (e.response?.data != null && e.response!.data is Map) {
         return VerifySessionResponse.fromJson(e.response!.data);
@@ -131,6 +140,7 @@ class AuthRepository implements IAuthRepository {
   @override
   Future<void> signOut() async {
     await _auth.signOut();
+    await ParentSecureStorage.clearAuthSessionId();
   }
 
   @override

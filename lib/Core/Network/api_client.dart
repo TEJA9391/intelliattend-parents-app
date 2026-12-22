@@ -14,7 +14,7 @@ class ApiClient {
   }
   ApiClient._internal();
 
-  static const _defaultBaseUrl = 'https://api-dev.balaseetharamanjaneyulu.com';
+  static const _defaultBaseUrl = 'http://192.168.0.106:8000';
 
   String _baseUrl = '';
   String get baseUrl => _baseUrl;
@@ -48,8 +48,8 @@ class ApiClient {
     dio = Dio(
       BaseOptions(
         baseUrl: _baseUrl,
-        connectTimeout: const Duration(seconds: 15),
-        receiveTimeout: const Duration(seconds: 15),
+        connectTimeout: const Duration(seconds: 8),
+        receiveTimeout: const Duration(seconds: 8),
         headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
       ),
     );
@@ -130,6 +130,36 @@ class RetryInterceptor extends Interceptor {
     if (err.type == DioExceptionType.connectionTimeout ||
         err.type == DioExceptionType.receiveTimeout ||
         err.type == DioExceptionType.connectionError) {
+      if (!kReleaseMode) {
+        final rawFallbacks =
+            dotenv.env['API_FALLBACK_URL'] ?? 'http://127.0.0.1:8000';
+        final candidates = rawFallbacks
+            .split(',')
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty && e != _dio.options.baseUrl);
+        final probeDio = Dio(BaseOptions(
+          connectTimeout: const Duration(seconds: 3),
+          receiveTimeout: const Duration(seconds: 3),
+        ));
+        try {
+          for (final fallback in candidates) {
+            try {
+              final probe = await probeDio.get('$fallback/api/v1/health');
+              final body = probe.data;
+              final isHealthy = probe.statusCode == 200 &&
+                  body is Map &&
+                  body['status'] == 'ok';
+              if (isHealthy) {
+                ApiClient().updateBaseUrl(fallback);
+                err.requestOptions.baseUrl = fallback;
+                break;
+              }
+            } catch (_) {}
+          }
+        } finally {
+          probeDio.close();
+        }
+      }
       await Future.delayed(Duration(seconds: (retries + 1) * 2));
       err.requestOptions.extra['retry_count'] = retries + 1;
       try {

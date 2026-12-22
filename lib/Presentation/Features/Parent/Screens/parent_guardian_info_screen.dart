@@ -140,6 +140,7 @@ class _ParentGuardianInfoScreenState extends State<ParentGuardianInfoScreen> {
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         leading: IconButton(
+          tooltip: 'Back',
           icon: Icon(Icons.arrow_back_ios_new_rounded,
               color: AppTheme.text(context), size: 20),
           onPressed: () => Navigator.pop(context),

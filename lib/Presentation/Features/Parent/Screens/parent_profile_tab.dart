@@ -18,6 +18,7 @@ import '../Controllers/parent_controller.dart';
 import '../Widgets/child_switcher_bar.dart';
 import '../Widgets/student_photo_viewer_dialog.dart';
 import 'parent_guardian_info_screen.dart';
+import 'parent_timeline_screen.dart';
 import 'student_health_info_screen.dart';
 import 'student_campus_id_full_screen.dart';
 import '../Models/parent_models.dart';
@@ -349,6 +350,27 @@ class ParentProfileTab extends StatelessWidget {
                 ),
 
                 // 2. App Preferences
+                _buildSectionHeader(context, 'Activity'),
+                _buildInteractiveTile(
+                  context,
+                  icon: Icons.timeline_rounded,
+                  title: 'Trip Timeline',
+                  subtitle: 'Trip history and activity log',
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ChangeNotifierProvider.value(
+                          value: context.read<ParentController>(),
+                          child: ParentTimelineScreen(
+                            child: child,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+
                 _buildSectionHeader(context, 'App Preferences'),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 20),

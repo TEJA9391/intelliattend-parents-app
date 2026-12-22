@@ -7,7 +7,8 @@ import '../../../../Theme/app_theme.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
 import 'uber_style_bus_map.dart';
-import 'fullscreen_bus_map_view.dart';
+import '../Screens/bus_trip_live_screen.dart';
+import 'google_bus_map_markers.dart';
 
 /// Zomato-style real-time bus tracking card that replaces the Enrolled Student Card
 /// when a student enters the bus and taps their RFID card.
@@ -16,6 +17,7 @@ class ZomatoBusTrackingCard extends StatefulWidget {
   final StudentBusTransit transit;
   final VoidCallback onDeboardTap;
   final VoidCallback? onExpandMap;
+  final VoidCallback? onDoubleTapExitMap;
 
   const ZomatoBusTrackingCard({
     super.key,
@@ -23,6 +25,7 @@ class ZomatoBusTrackingCard extends StatefulWidget {
     required this.transit,
     required this.onDeboardTap,
     this.onExpandMap,
+    this.onDoubleTapExitMap,
   });
 
   @override
@@ -48,7 +51,12 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
-    )..repeat();
+    );
+    // Respect reduced-motion accessibility setting: no pulsing when disabled.
+    final reduceMotion = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.reduceMotion;
+    if (!reduceMotion) {
+      _pulseController.repeat();
+    }
 
     _pulseAnimation = CurvedAnimation(
       parent: _pulseController,
@@ -120,13 +128,6 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
     }
   }
 
-  Future<void> _callDriver(String phone) async {
-    final uri = Uri.parse('tel:$phone');
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri);
-    }
-  }
-
   /// Opens the live bus location in Google Maps
   Future<void> _openInGoogleMaps() async {
     HapticFeedback.mediumImpact();
@@ -165,12 +166,16 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
     if (!allowed || !context.mounted) return;
 
     final controller = context.read<ParentController>();
+    // Expand icon (and card single-tap) opens the new trip screen as a full
+    // route above the tab scaffold, so the bottom pill is hidden only here.
+    // FullscreenOnlyMapView stays in the codebase as the fallback screen
+    // (still pushed from the notification-tap route).
     Navigator.of(context).push(
       PageRouteBuilder(
         pageBuilder: (ctx, animation, secondaryAnimation) {
           return ChangeNotifierProvider.value(
             value: controller,
-            child: FullscreenOnlyMapView(
+            child: BusTripLiveScreen(
               child: widget.child,
               initialTransit: widget.transit,
               onDeboardTap: widget.onDeboardTap,
@@ -189,11 +194,16 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final transit = widget.transit;
 
-    return Container(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _showFullscreenMap(context),
+      onDoubleTap: widget.onDoubleTapExitMap,
+      child: Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       decoration: BoxDecoration(
+        // Rounded card that follows the app theme (light/dark).
         color: AppTheme.card(context),
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(28),
         border: Border.all(
           color: AppTheme.border(context),
           width: 1.2,
@@ -255,39 +265,38 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                       Expanded(
                         child: Row(
                           children: [
-                            Flexible(
+                            Expanded(
                               child: Text(
-                                'STUDENT ON BUS • LIVE',
+                                // Cleaned bus number only (e.g. "Bus #14").
+                                transit.busNumber.split('(').first.trim(),
                                 style: TextStyle(
-                                  fontSize: 10.5,
+                                  fontSize: 16,
                                   fontWeight: FontWeight.w800,
-                                  letterSpacing: 0.5,
-                                  color: isDark
-                                      ? const Color(0xFF34D399)
-                                      : const Color(0xFF059669),
+                                  color: AppTheme.text(context),
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                            const SizedBox(width: 5),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 5, vertical: 1.5),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFFF59E0B)
-                                    .withValues(alpha: 0.18),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                transit.busNumber,
+                            const SizedBox(width: 6),
+                            // Right-side live indicator (green).
+                            if (transit.isServerStream && !transit.isReached)
+                              BusFreshnessBadge(
+                                lastFixAt: transit.lastFixReceivedAt,
+                                lastSeenAt: transit.busLastSeenAt,
+                                busOnline: transit.busOnline,
+                                isDark: isDark,
+                                compact: true,
+                              )
+                            else
+                              Text(
+                                transit.isReached ? 'Completed' : 'Live',
                                 style: const TextStyle(
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFFF59E0B),
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF10B981),
                                 ),
                               ),
-                            ),
                           ],
                         ),
                       ),
@@ -300,6 +309,35 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
 
 
           
+          // Large green distance (real track distance when derivable).
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  derivedDistanceKm(transit) == null
+                      ? '--'
+                      : derivedDistanceKm(transit)!.toStringAsFixed(1),
+                  style: const TextStyle(
+                    fontSize: 34,
+                    fontWeight: FontWeight.w900,
+                    color: Color(0xFF34D399),
+                    height: 1.0,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 5, left: 4),
+                  child: Text('KM',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppTheme.textSecondary(context))),
+                ),
+              ],
+            ),
+          ),
+
           // 2. THE ZOMATO-STYLE MAP INTERFACE (DRAGGABLE TO SINK OR EXPAND)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 14),
@@ -310,7 +348,7 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                 duration: _heightController.isAnimating ? Duration.zero : const Duration(milliseconds: 100),
                 height: _mapHeight,
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(
                     color: isDark
                         ? Colors.white.withValues(alpha: 0.12)
@@ -330,7 +368,7 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                   clipBehavior: Clip.antiAliasWithSaveLayer,
                   child: Stack(
                     children: [
-                      // Animated Uber-style live bus map
+                      // Previous Google-maps preview (same as before restyle).
                       Positioned.fill(
                         child: UberStyleBusMap(
                           transit: transit,
@@ -339,49 +377,7 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                         ),
                       ),
 
-                    // Floating Overlays on Map
-                    // Top Left: Speed & Live Status Pill
-                    Positioned(
-                      top: 10,
-                      left: 10,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: (isDark ? const Color(0xFF18181B) : Colors.white)
-                              .withValues(alpha: 0.92),
-                          borderRadius: BorderRadius.circular(20),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.15),
-                              blurRadius: 8,
-                              offset: const Offset(0, 2),
-                            ),
-                          ],
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              transit.isReached ? Icons.check_circle_rounded : Icons.directions_bus_rounded,
-                              size: 14,
-                              color: const Color(0xFF10B981),
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              transit.isReached ? 'Stopped' : 'In Transit',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFF10B981),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-
-                    // Top Right: Fullscreen Button (Opens Fullscreen ONLY Map!)
+                    // Top Right: Expand icon -> BusTripLiveScreen (full route)
                     Positioned(
                       top: 10,
                       right: 10,
@@ -410,36 +406,6 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                         ),
                       ),
                     ),
-
-                    // Bottom Left: Route Label & Destination
-                    Positioned(
-                      bottom: 10,
-                      left: 10,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: (isDark ? const Color(0xFF18181B) : Colors.white)
-                              .withValues(alpha: 0.92),
-                          borderRadius: BorderRadius.circular(10),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.12),
-                              blurRadius: 6,
-                            ),
-                          ],
-                        ),
-                        child: Text(
-                          transit.destinationTitle,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: AppTheme.text(context),
-                          ),
-                        ),
-                      ),
-                    ),
-
 
                     // Center overlay when reached destination
                     if (transit.isReached)
@@ -516,22 +482,28 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            transit.isReached
-                                ? (transit.destinationType == TransitDestinationType.school
-                                    ? 'Reached School!'
-                                    : 'Reached Home!')
-                                : 'Arriving in ~${transit.estimatedMinutes} mins',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w800,
-                              color: transit.isReached
-                                  ? (isDark ? const Color(0xFF34D399) : const Color(0xFF059669))
-                                  : (isDark ? Colors.white : const Color(0xFF0F172A)),
+                          // No title text while ETA is unknown (server stream).
+                          if (transit.isReached ||
+                              transit.estimatedMinutes > 0)
+                            Text(
+                              transit.isReached
+                                  ? (transit.destinationType ==
+                                          TransitDestinationType.school
+                                      ? 'Reached School!'
+                                      : 'Reached Home!')
+                                  : 'Arriving in ~${transit.estimatedMinutes} mins',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                color: transit.isReached
+                                    ? (isDark
+                                        ? const Color(0xFF34D399)
+                                        : const Color(0xFF059669))
+                                    : AppTheme.text(context),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
                           if (transit.isReached) ...[
                             const SizedBox(height: 2),
                             Text(
@@ -543,6 +515,82 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
+                            ),
+                          ] else if (transit.isServerStream &&
+                              (transit.pickupLocation.isNotEmpty ||
+                                  !transit.hasValidGps)) ...[
+                            const SizedBox(height: 8),
+                            // Small pickup card (tap-IN place, until OUT).
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: AppTheme.surface(context),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: AppTheme.border(context),
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  CircleAvatar(
+                                    radius: 18,
+                                    backgroundColor: const Color(0xFF2DD4BF)
+                                        .withValues(alpha: 0.15),
+                                    child: Icon(
+                                      !transit.hasValidGps
+                                          ? Icons.gps_not_fixed_rounded
+                                          : Icons.location_on_rounded,
+                                      color: const Color(0xFF2DD4BF),
+                                      size: 18,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          !transit.hasValidGps
+                                              ? 'Pickup location'
+                                              : 'Started from',
+                                          style: TextStyle(
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: AppTheme.textSecondary(
+                                                context),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        !transit.hasValidGps
+                                            ? Text(
+                                                'Awaiting GPS signal from bus device',
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  fontWeight: FontWeight.w700,
+                                                  color:
+                                                      AppTheme.text(context),
+                                                ),
+                                                maxLines: 1,
+                                                overflow:
+                                                    TextOverflow.ellipsis,
+                                              )
+                                            : PickupPlaceText(
+                                                transit: transit,
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w800,
+                                                  color:
+                                                      AppTheme.text(context),
+                                                ),
+                                                maxLines: 1,
+                                              ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ],
                         ],
@@ -580,147 +628,69 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
                     ],
                   ],
                 ),
-                const SizedBox(height: 12),
-
-                // Driver, Bus & Contact Tile
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppTheme.surface(context),
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(
-                      color: AppTheme.border(context),
-                      width: 1,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      // Driver Avatar
-                      CircleAvatar(
-                        radius: 20,
-                        backgroundColor:
-                            const Color(0xFF2DD4BF).withValues(alpha: 0.2),
-                        child: const Icon(
-                          Icons.person_rounded,
-                          color: Color(0xFF2DD4BF),
-                          size: 22,
-                        ),
+                // Arrival banner only (Exit Live Map View text removed; double-tap exits to Enrolled Student)
+                if (transit.isReached) ...[
+                  const SizedBox(height: 10),
+                  GestureDetector(
+                    onTap: widget.onDeboardTap,
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 13,
+                        horizontal: 12,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              transit.driverName,
-                              style: TextStyle(
-                                fontSize: 13.5,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2DD4BF),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(
+                          color: const Color(0xFF2DD4BF),
+                          width: 1.5,
+                        ),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF10B981).withValues(alpha: 0.35),
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.check_circle_rounded,
+                            size: 18,
+                            color: Colors.white,
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Arrived at ${transit.destinationTitle} • Auto-exiting...',
+                              style: const TextStyle(
+                                fontSize: 12,
                                 fontWeight: FontWeight.bold,
-                                color: AppTheme.text(context),
+                                color: Colors.white,
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Bus Driver • ${transit.driverPhone}',
-                              style: TextStyle(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.w500,
-                                color: AppTheme.textSecondary(context),
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                      // Call Driver Button
-                      IconButton(
-                        onPressed: () => _callDriver(transit.driverPhone),
-                        style: IconButton.styleFrom(
-                          backgroundColor:
-                              const Color(0xFF10B981).withValues(alpha: 0.15),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
                           ),
-                        ),
-                        icon: const Icon(
-                          Icons.phone_in_talk_rounded,
-                          size: 18,
-                          color: Color(0xFF10B981),
-                        ),
-                        tooltip: 'Call Driver',
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 10),
-
-                // Deboard / RFID Exit Trigger (When student taps on device on bus, stops map!)
-                GestureDetector(
-                  onTap: widget.onDeboardTap,
-                  child: Container(
-                    width: double.infinity,
-                    padding: EdgeInsets.symmetric(
-                      vertical: transit.isReached ? 13 : 10,
-                      horizontal: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: transit.isReached ? const Color(0xFF2DD4BF) : AppTheme.card(context),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: transit.isReached ? const Color(0xFF2DD4BF) : AppTheme.border(context),
-                        width: transit.isReached ? 1.5 : 1.0,
-                      ),
-                      boxShadow: transit.isReached
-                          ? [
-                              BoxShadow(
-                                color: const Color(0xFF10B981).withValues(alpha: 0.35),
-                                blurRadius: 14,
-                                offset: const Offset(0, 4),
-                              ),
-                            ]
-                          : null,
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(
-                          transit.isReached ? Icons.check_circle_rounded : Icons.logout_rounded,
-                          size: transit.isReached ? 18 : 14,
-                          color: transit.isReached ? Colors.white : const Color(0xFF94A3B8),
-                        ),
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            transit.isReached
-                                ? 'Arrived at ${transit.destinationTitle} • Auto-exiting...'
-                                : 'Exit Live Map View',
-                            style: TextStyle(
-                              fontSize: transit.isReached ? 12 : 11,
-                              fontWeight: transit.isReached ? FontWeight.bold : FontWeight.w600,
-                              color: transit.isReached ? Colors.white : AppTheme.textSecondary(context),
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          const SizedBox(width: 4),
+                          const Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 14,
+                            color: Colors.white,
                           ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(
-                          Icons.arrow_forward_rounded,
-                          size: transit.isReached ? 14 : 12,
-                          color: transit.isReached ? Colors.white : const Color(0xFF94A3B8),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
         ],
+      ),
       ),
     );
   }

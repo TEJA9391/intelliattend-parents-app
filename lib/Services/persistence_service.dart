@@ -5,6 +5,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'notification_service.dart';
 import 'faculty_service.dart';
+import 'parent_secure_storage.dart';
 import 'package:intelli_attend_faculty/Theme/theme_controller.dart';
 
 class PersistenceService {
@@ -205,6 +206,7 @@ class PersistenceService {
 
   static Future<void> clearBackendToken() async {
     await _secureStorage.delete(key: _jwtStorageKey);
+    await ParentSecureStorage.clearAuthSessionId();
   }
 
   static String? get deviceId => deviceBox?.get('device_id');

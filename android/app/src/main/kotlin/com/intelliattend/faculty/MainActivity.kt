@@ -35,6 +35,8 @@ class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.intelliattend.faculty/hardware"
     private val DEEPLINK_CHANNEL = "com.intelliattend.parent/deeplink"
     private val SECURITY_CHANNEL = "com.intelliattend.parent/security"
+    private val BUS_LIVE_CHANNEL = "com.intelliattend.parent/bus_live_notification"
+    private val ETA_CHANNEL = "intelliattend/eta_notification"
     private val REQ_CONFIRM_CREDENTIAL = 4107
     private var pendingCredentialResult: MethodChannel.Result? = null
     private lateinit var hardwareProvider: HardwareProvider
@@ -49,15 +51,42 @@ class MainActivity : FlutterFragmentActivity() {
         // sensitive ID Card / Gate Pass screens enable FLAG_SECURE dynamically
         // via SECURITY_CHANNEL ("setScreenProtection").
         pendingInitialLink = intent?.dataString
+        applySystemBarTheme()
+    }
+
+    private fun applySystemBarTheme() {
+        val nightMode = resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK
+        val isDark = nightMode == android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val barColor = if (isDark) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+
+        window.setBackgroundDrawableResource(
+            if (isDark) android.R.color.black else android.R.color.white
+        )
+        window.navigationBarColor = barColor
+        window.statusBarColor = barColor
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
         }
-        window.navigationBarColor = android.graphics.Color.WHITE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             @Suppress("DEPRECATION")
-            window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or 
-                android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            val decor = window.decorView
+            var vis = decor.systemUiVisibility
+            vis = if (isDark) {
+                vis and android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+            } else {
+                vis or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                vis = if (isDark) {
+                    vis and android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
+                } else {
+                    vis or android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                }
+            }
+            decor.systemUiVisibility = vis
         }
     }
 
@@ -201,6 +230,40 @@ class MainActivity : FlutterFragmentActivity() {
                         @Suppress("DEPRECATION")
                         startActivityForResult(intent, REQ_CONFIRM_CREDENTIAL)
                     }
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // Legacy channel kept as no-op to avoid crashes from old Dart builds.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BUS_LIVE_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "show", "cancel" -> { EtaNotification.cancel(this); result.success(true) }
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ETA_CHANNEL).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "update" -> {
+                    EtaNotification.showOrUpdate(
+                        context = this,
+                        title = call.argument<String>("title") ?: "Bus tracking",
+                        statusText = call.argument<String>("statusText") ?: "",
+                        etaLabel = call.argument<String>("etaLabel") ?: "--",
+                        etaSubLabel = call.argument<String>("etaSubLabel") ?: "",
+                        etaCaption = call.argument<String>("etaCaption") ?: "",
+                        progressPercent = call.argument<Int>("progressPercent") ?: 0,
+                        driverName = call.argument<String>("driverName") ?: "Driver",
+                        driverPhone = call.argument<String>("driverPhone") ?: "",
+                        completed = call.argument<Boolean>("completed") ?: false,
+                        isHomeTrip = call.argument<Boolean>("isHomeTrip") ?: false,
+                    )
+                    result.success(true)
+                }
+                "stop" -> {
+                    EtaNotification.cancel(this)
+                    result.success(true)
                 }
                 else -> result.notImplemented()
             }

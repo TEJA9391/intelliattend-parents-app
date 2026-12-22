@@ -21,9 +21,10 @@ class SchoolReportCardSheet {
     final serverCard = controller.reportCardForChild(child.id);
     final bool isJunior =
         child.id == 'child_2' || child.program.contains('7');
+    // No fabricated report data: only show subjects the server actually sent.
     final subjects = (serverCard != null && serverCard.subjects.isNotEmpty)
         ? serverCard.subjects
-        : _buildSubjectsForChild(isJunior);
+        : <SubjectReportData>[];
 
     final int sumMarks = subjects.fold(0, (acc, s) => acc + s.totalMarks);
     final int maxSum = subjects.fold(0, (acc, s) => acc + s.maxMarks);
@@ -32,11 +33,18 @@ class SchoolReportCardSheet {
     final double overallPct = (serverCard != null && serverCard.overallPercentage > 0)
         ? serverCard.overallPercentage
         : computedPct;
-    final String overallGrade = serverCard?.overallGrade ??
-        (overallPct >= 90 ? 'A1' : 'A2');
-    final String classRank = serverCard?.classRank ??
-        (isJunior ? '2nd / 42' : '3rd / 45');
-    final String termLabel = serverCard?.termLabel ?? 'Term 1 Assessment';
+    final String overallGrade =
+        (serverCard?.overallGrade != null && serverCard!.overallGrade!.isNotEmpty)
+            ? serverCard.overallGrade!
+            : '--';
+    final String classRank =
+        (serverCard?.classRank != null && serverCard!.classRank!.isNotEmpty)
+            ? serverCard.classRank!
+            : '--';
+    final String termLabel =
+        (serverCard?.termLabel != null && serverCard!.termLabel!.isNotEmpty)
+            ? serverCard.termLabel!
+            : 'Report Card';
 
     int totalAttended = 0;
     int totalClasses = 0;
@@ -44,9 +52,10 @@ class SchoolReportCardSheet {
       totalAttended += s.attendedClasses;
       totalClasses += s.totalClasses;
     }
-    final double attPct = (serverCard != null && serverCard.attendancePercentage > 0)
-        ? serverCard.attendancePercentage
-        : (totalClasses > 0 ? (totalAttended / totalClasses) * 100 : 94.5);
+    final double attPct =
+        (serverCard != null && serverCard.attendancePercentage > 0)
+            ? serverCard.attendancePercentage
+            : (totalClasses > 0 ? (totalAttended / totalClasses) * 100 : 0.0);
 
     showModalBottomSheet(
       context: context,
@@ -203,7 +212,23 @@ class SchoolReportCardSheet {
 
               // Tappable Subject List
               Expanded(
-                child: ListView.separated(
+                child: subjects.isEmpty
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.assignment_outlined,
+                                size: 40,
+                                color: AppTheme.textSecondary(ctx)),
+                            const SizedBox(height: 12),
+                            Text('No report card data available',
+                                style: TextStyle(
+                                    fontSize: 13,
+                                    color: AppTheme.textSecondary(ctx))),
+                          ],
+                        ),
+                      )
+                    : ListView.separated(
                   physics: const BouncingScrollPhysics(),
                   itemCount: subjects.length,
                   separatorBuilder: (_, __) => const SizedBox(height: 8),
@@ -438,166 +463,6 @@ class SchoolReportCardSheet {
     return null;
   }
 
-  static List<SubjectReportData> _buildSubjectsForChild(bool isJunior) {
-    final suffix = isJunior ? '07' : '10';
-    final List<SubjectReportData> list = [
-      SubjectReportData(
-        name: 'Mathematics',
-        code: 'MTH-$suffix',
-        grade: 'A1',
-        totalMarks: isJunior ? 97 : 96,
-        summaryDetails: isJunior
-            ? 'Internal: 20/20 • Theory: 77/80'
-            : 'Internal: 19/20 • Theory: 77/80',
-        accentColor: const Color(0xFF10B981),
-        componentLabel: 'Internal & Notebook',
-        componentScored: isJunior ? 20 : 19,
-        componentMax: 20,
-        examLabel: 'Term-1 Theory Exam',
-        examScored: 77,
-        examMax: 80,
-        classAverage: 82,
-        classHighest: 99,
-        unitBreakdown: isJunior
-            ? const [
-                (topic: 'Integers & Fractions', score: '24 / 25', grade: 'A1'),
-                (topic: 'Linear Equations', score: '25 / 25', grade: 'A1'),
-                (topic: 'Lines, Angles & Triangles', score: '28 / 30', grade: 'A1'),
-              ]
-            : const [
-                (topic: 'Quadratic Equations', score: '25 / 25', grade: 'A1'),
-                (topic: 'Coordinate Geometry & Triangles', score: '24 / 25', grade: 'A1'),
-                (topic: 'Trigonometry Applications', score: '28 / 30', grade: 'A1'),
-              ],
-      ),
-      SubjectReportData(
-        name: isJunior ? 'General Science' : 'Science (Physics, Chem, Bio)',
-        code: 'SCI-$suffix',
-        grade: 'A1',
-        totalMarks: isJunior ? 94 : 92,
-        summaryDetails: isJunior
-            ? 'Practicals: 19/20 • Theory: 75/80'
-            : 'Practicals: 20/20 • Theory: 72/80',
-        accentColor: const Color(0xFF10B981),
-        componentLabel: 'Lab Practicals & Activity',
-        componentScored: isJunior ? 19 : 20,
-        componentMax: 20,
-        examLabel: 'Term-1 Theory Exam',
-        examScored: isJunior ? 75 : 72,
-        examMax: 80,
-        classAverage: 80,
-        classHighest: 98,
-        unitBreakdown: isJunior
-            ? const [
-                (topic: 'Nutrition & Respiration', score: '24 / 25', grade: 'A1'),
-                (topic: 'Acids, Bases & Salts', score: '25 / 25', grade: 'A1'),
-                (topic: 'Heat, Motion & Light', score: '26 / 30', grade: 'A1'),
-              ]
-            : const [
-                (topic: 'Physics: Optics & Electricity', score: '24 / 27', grade: 'A1'),
-                (topic: 'Chemistry: Chemical Reactions', score: '24 / 26', grade: 'A1'),
-                (topic: 'Biology: Life Processes', score: '24 / 27', grade: 'A1'),
-              ],
-      ),
-      SubjectReportData(
-        name: isJunior ? 'English Grammar & Literature' : 'English Language & Literature',
-        code: 'ENG-$suffix',
-        grade: 'A1',
-        totalMarks: isJunior ? 95 : 94,
-        summaryDetails: isJunior
-            ? 'ASL: 20/20 • Written: 75/80'
-            : 'ASL: 20/20 • Written: 74/80',
-        accentColor: const Color(0xFF10B981),
-        componentLabel: 'ASL Speaking & Listening',
-        componentScored: 20,
-        componentMax: 20,
-        examLabel: 'Written Examination',
-        examScored: isJunior ? 75 : 74,
-        examMax: 80,
-        classAverage: 84,
-        classHighest: 97,
-        unitBreakdown: const [
-          (topic: 'Reading Comprehension', score: '19 / 20', grade: 'A1'),
-          (topic: 'Writing & Grammar Skills', score: '27 / 30', grade: 'A1'),
-          (topic: 'Literature Prose & Poetry', score: '28 / 30', grade: 'A1'),
-        ],
-      ),
-      SubjectReportData(
-        name: isJunior ? 'Social Studies' : 'Social Science (History, Civics, Geo)',
-        code: 'SST-$suffix',
-        grade: isJunior ? 'A1' : 'A2',
-        totalMarks: isJunior ? 91 : 88,
-        summaryDetails: isJunior
-            ? 'Project: 19/20 • Theory: 72/80'
-            : 'Project: 18/20 • Theory: 70/80',
-        accentColor: const Color(0xFF10B981),
-        componentLabel: 'Term Project & Map Work',
-        componentScored: isJunior ? 19 : 18,
-        componentMax: 20,
-        examLabel: 'Term-1 Theory Exam',
-        examScored: isJunior ? 72 : 70,
-        examMax: 80,
-        classAverage: 79,
-        classHighest: 96,
-        unitBreakdown: const [
-          (topic: 'History & Heritage', score: '23 / 27', grade: 'A2'),
-          (topic: 'Geography & Maps', score: '24 / 27', grade: 'A1'),
-          (topic: 'Civics & Economics', score: '23 / 26', grade: 'A1'),
-        ],
-      ),
-      SubjectReportData(
-        name: isJunior ? 'Hindi Language' : 'Hindi / Regional Language',
-        code: 'HIN-$suffix',
-        grade: isJunior ? 'A1' : 'A2',
-        totalMarks: isJunior ? 90 : 87,
-        summaryDetails: isJunior
-            ? 'Internal: 19/20 • Written: 71/80'
-            : 'Internal: 19/20 • Written: 68/80',
-        accentColor: const Color(0xFF10B981),
-        componentLabel: 'Oral & Internal Assessment',
-        componentScored: 19,
-        componentMax: 20,
-        examLabel: 'Written Examination',
-        examScored: isJunior ? 71 : 68,
-        examMax: 80,
-        classAverage: 78,
-        classHighest: 95,
-        unitBreakdown: const [
-          (topic: 'Vyakaran (Grammar)', score: '22 / 25', grade: 'A1'),
-          (topic: 'Patra & Essay Writing', score: '22 / 25', grade: 'A1'),
-          (topic: 'Sahitya & Prose', score: '24 / 30', grade: 'A2'),
-        ],
-      ),
-    ];
-
-    if (!isJunior) {
-      list.add(
-        const SubjectReportData(
-          name: 'Computer Science & AI Basics',
-          code: 'CS-10',
-          grade: 'A1',
-          totalMarks: 98,
-          summaryDetails: 'Lab Practical: 30/30 • Written: 68/70',
-          accentColor: Color(0xFF10B981),
-          componentLabel: 'Coding Lab Practical',
-          componentScored: 30,
-          componentMax: 30,
-          examLabel: 'Theory Examination',
-          examScored: 68,
-          examMax: 70,
-          classAverage: 86,
-          classHighest: 99,
-          unitBreakdown: [
-            (topic: 'Python Loops & Functions', score: '24 / 25', grade: 'A1'),
-            (topic: 'Data Handling & SQL', score: '22 / 22', grade: 'A1'),
-            (topic: 'AI Ethics & Foundations', score: '22 / 23', grade: 'A1'),
-          ],
-        ),
-      );
-    }
-
-    return list;
-  }
 }
 
 /// Detailed Subject Report Card screen opened when a parent taps
@@ -630,6 +495,7 @@ class SubjectReportCardScreen extends StatelessWidget {
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         leading: IconButton(
+          tooltip: 'Back',
           icon: Icon(
             Icons.arrow_back_ios_new_rounded,
             color: AppTheme.text(context),

@@ -39,6 +39,8 @@ class _ParentChatTabState extends State<ParentChatTab> {
   final Map<String, List<ChatConversation>> _serverConversationsByChild = {};
   String? _lastLoadedChildId;
   StreamSubscription<ChatRealtimeEvent>? _realtimeSub;
+  bool _isLoadingConversations = false;
+  String? _loadError;
 
   @override
   void initState() {
@@ -74,13 +76,18 @@ class _ParentChatTabState extends State<ParentChatTab> {
     required String studentId,
     bool forceRefresh = false,
   }) async {
+    if (mounted) setState(() { _isLoadingConversations = true; _loadError = null; });
     try {
       final repo = MessagingRepository();
       if (forceRefresh) {
         repo.invalidateHealthCache();
         ChatRealtimeService.instance.connect();
       }
-      if (!await repo.isBackendAvailable) return;
+      if (!await repo.isBackendAvailable) {
+        // Offline: don't show an error, just show empty state.
+        if (mounted) setState(() { _isLoadingConversations = false; _loadError = null; });
+        return;
+      }
       final res = await repo.fetchConversations(studentId: studentId);
       if (res.success && res.data != null) {
         var list = res.data!;
@@ -105,9 +112,14 @@ class _ParentChatTabState extends State<ParentChatTab> {
         if (!mounted) return;
         setState(() {
           _serverConversationsByChild[studentId] = list;
+          _isLoadingConversations = false;
         });
+      } else {
+        if (mounted) setState(() { _isLoadingConversations = false; _loadError = 'Failed to load conversations'; });
       }
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) setState(() { _isLoadingConversations = false; _loadError = 'Failed to load conversations'; });
+    }
   }
 
   @override
@@ -115,629 +127,6 @@ class _ParentChatTabState extends State<ParentChatTab> {
     _realtimeSub?.cancel();
     _searchController.dispose();
     super.dispose();
-  }
-
-  List<ChatConversation> _getSchoolFacultyConversations(ChildProfile child) {
-    final now = DateTime.now();
-
-    if (child.id == 'child_2') {
-      // Ananya (Class 7)
-      return [
-        ChatConversation(
-          id: 'school_ct_ananya',
-          peer: const StudentContact(
-            id: 'teacher_kavita',
-            name: 'Mrs. Kavita Reddy',
-            department: 'Class Teacher • Class 7-B',
-            section: 'Social Studies',
-            email: 'kavita.reddy@intellischool.edu',
-            phone: '+91 98450 67890',
-            isOnline: true,
-            isFaculty: true,
-            customStatus: 'In Staff Room • Available for Parents',
-          ),
-          lastMessage:
-              'Ananya participated enthusiastically in the classroom group discussion today.',
-          lastMessageTime: now.subtract(const Duration(minutes: 35)),
-          lastMessageStatus: MessageStatus.read,
-          unreadCount: 1,
-          isPinned: true,
-        ),
-        ChatConversation(
-          id: 'school_principal',
-          peer: const StudentContact(
-            id: 'principal_meera',
-            name: 'Dr. Meera Nambiar',
-            department: 'Principal • Administration',
-            section: 'Office of the Principal',
-            email: 'principal@intellischool.edu',
-            phone: '+91 98450 00100',
-            isOnline: true,
-            isFaculty: true,
-            customStatus: 'Available by Appointment',
-          ),
-          lastMessage:
-              'Warm greetings. The Parent-Teacher Open House is scheduled for this Saturday from 12:00 PM.',
-          lastMessageTime: now.subtract(const Duration(days: 1, hours: 2)),
-          lastMessageStatus: MessageStatus.read,
-          unreadCount: 0,
-          isPinned: true,
-        ),
-        ChatConversation(
-          id: 'school_sci_ananya',
-          peer: const StudentContact(
-            id: 'teacher_sunita_sci',
-            name: 'Mrs. Sunita Sharma',
-            department: 'General Science • Period 1',
-            section: 'Science Faculty',
-            email: 'sunita.sharma@intellischool.edu',
-            phone: '+91 98450 12345',
-            isOnline: true,
-            isFaculty: true,
-          ),
-          lastMessage:
-              'Ananya showed great curiosity in the biology plant anatomy practical today.',
-          lastMessageTime: now.subtract(const Duration(days: 1, hours: 5)),
-          lastMessageStatus: MessageStatus.read,
-          unreadCount: 0,
-        ),
-        ChatConversation(
-          id: 'school_mth_ananya',
-          peer: const StudentContact(
-            id: 'teacher_pn_rao',
-            name: 'Mr. P. N. Rao',
-            department: 'Mathematics • Period 2',
-            section: 'Math Department',
-            email: 'pn.rao@intellischool.edu',
-            phone: '+91 98450 33445',
-            isOnline: false,
-            isFaculty: true,
-          ),
-          lastMessage:
-              'Please ensure Ananya practices the 10 worksheet problems on fractions.',
-          lastMessageTime: now.subtract(const Duration(days: 2)),
-          lastMessageStatus: MessageStatus.read,
-          unreadCount: 0,
-        ),
-        ChatConversation(
-          id: 'school_eng_ananya',
-          peer: const StudentContact(
-            id: 'teacher_priya_eng',
-            name: 'Ms. Priya Nair',
-            department: 'English Grammar • Period 4',
-            section: 'Languages',
-            email: 'priya.nair@intellischool.edu',
-            phone: '+91 98450 55667',
-            isOnline: true,
-            isFaculty: true,
-          ),
-          lastMessage:
-              'Grammar notebook verified. Handwriting is clean and well-maintained.',
-          lastMessageTime: now.subtract(const Duration(days: 3)),
-          lastMessageStatus: MessageStatus.read,
-          unreadCount: 0,
-        ),
-        ChatConversation(
-          id: 'school_art_ananya',
-          peer: const StudentContact(
-            id: 'teacher_meera_art',
-            name: 'Mrs. Meera Roy',
-            department: 'Art & Craft • Period 5',
-            section: 'Creative Arts',
-            email: 'meera.roy@intellischool.edu',
-            phone: '+91 98450 77889',
-            isOnline: false,
-            isFaculty: true,
-          ),
-          lastMessage:
-              'Ananya\'s watercolor artwork has been selected for the annual school bulletin!',
-          lastMessageTime: now.subtract(const Duration(days: 4)),
-          lastMessageStatus: MessageStatus.read,
-          unreadCount: 0,
-        ),
-      ];
-    }
-
-    // Default: Aarav Boora (Class 10 - Section A)
-    return [
-      ChatConversation(
-        id: 'school_ct_aarav',
-        peer: const StudentContact(
-          id: 'teacher_sunita',
-          name: 'Mrs. Sunita Sharma',
-          department: 'Class Teacher • Class 10-A',
-          section: 'Mathematics (Period 1)',
-          email: 'sunita.sharma@intellischool.edu',
-          phone: '+91 98450 12345',
-          isOnline: true,
-          isFaculty: true,
-          customStatus: 'Class Teacher 10-A • Available on Campus',
-        ),
-        lastMessage:
-            'Aarav was very attentive in mathematics today. Please ensure he submits Chapter 4 homework tomorrow.',
-        lastMessageTime: now.subtract(const Duration(minutes: 18)),
-        lastMessageStatus: MessageStatus.delivered,
-        unreadCount: 1,
-        isPinned: true,
-      ),
-      ChatConversation(
-        id: 'school_principal',
-        peer: const StudentContact(
-          id: 'principal_meera',
-          name: 'Dr. Meera Nambiar',
-          department: 'Principal • Administration',
-          section: 'Office of the Principal',
-          email: 'principal@intellischool.edu',
-          phone: '+91 98450 00100',
-          isOnline: true,
-          isFaculty: true,
-          customStatus: 'Available for Scheduled Parent Meetings',
-        ),
-        lastMessage:
-            'Warm greetings. The Parent-Teacher Open House is scheduled for this coming Saturday from 12:00 PM.',
-        lastMessageTime: now.subtract(const Duration(days: 1, hours: 2)),
-        lastMessageStatus: MessageStatus.read,
-        unreadCount: 0,
-        isPinned: true,
-      ),
-      ChatConversation(
-        id: 'school_eng_aarav',
-        peer: const StudentContact(
-          id: 'teacher_ananya',
-          name: 'Mrs. Ananya Gupta',
-          department: 'English Language & Literature • Period 2',
-          section: 'Senior School Faculty',
-          email: 'ananya.gupta@intellischool.edu',
-          phone: '+91 98450 44321',
-          isOnline: false,
-          isFaculty: true,
-        ),
-        lastMessage:
-            'Aarav scored 20/20 in the ASL speaking assessment. Excellent fluency and poise!',
-        lastMessageTime: now.subtract(const Duration(days: 1, hours: 4)),
-        lastMessageStatus: MessageStatus.read,
-        unreadCount: 0,
-      ),
-      ChatConversation(
-        id: 'school_sci_aarav',
-        peer: const StudentContact(
-          id: 'teacher_verma',
-          name: 'Mr. R. K. Verma',
-          department: 'Science (Physics & Chem) • Period 3',
-          section: 'Science Laboratories',
-          email: 'rk.verma@intellischool.edu',
-          phone: '+91 98450 77123',
-          isOnline: true,
-          isFaculty: true,
-        ),
-        lastMessage:
-            'Please review and countersign Aarav\'s Science practical record book by Wednesday.',
-        lastMessageTime: now.subtract(const Duration(days: 2)),
-        lastMessageStatus: MessageStatus.read,
-        unreadCount: 0,
-      ),
-      ChatConversation(
-        id: 'school_sst_aarav',
-        peer: const StudentContact(
-          id: 'teacher_kavita_sst',
-          name: 'Mrs. Kavita Reddy',
-          department: 'Social Science (History & Civics) • Period 4',
-          section: 'Social Sciences',
-          email: 'kavita.reddy@intellischool.edu',
-          phone: '+91 98450 67890',
-          isOnline: true,
-          isFaculty: true,
-        ),
-        lastMessage:
-            'India Map Pointing activity was completed neatly and verified.',
-        lastMessageTime: now.subtract(const Duration(days: 3)),
-        lastMessageStatus: MessageStatus.read,
-        unreadCount: 0,
-      ),
-      ChatConversation(
-        id: 'school_hin_aarav',
-        peer: const StudentContact(
-          id: 'teacher_joshi',
-          name: 'Mr. Arvind Joshi',
-          department: 'Hindi / Regional Language • Period 5',
-          section: 'Indian Languages',
-          email: 'arvind.joshi@intellischool.edu',
-          phone: '+91 98450 99881',
-          isOnline: false,
-          isFaculty: true,
-        ),
-        lastMessage:
-            'Hindi essay writing homework assigned on environmental awareness.',
-        lastMessageTime: now.subtract(const Duration(days: 4)),
-        lastMessageStatus: MessageStatus.read,
-        unreadCount: 0,
-      ),
-      ChatConversation(
-        id: 'school_cs_aarav',
-        peer: const StudentContact(
-          id: 'teacher_priya_cs',
-          name: 'Ms. Priya Nair',
-          department: 'Computer Science & AI Coding • Period 6',
-          section: 'Computer Labs',
-          email: 'priya.nair@intellischool.edu',
-          phone: '+91 98450 55667',
-          isOnline: true,
-          isFaculty: true,
-        ),
-        lastMessage:
-            'Aarav completed the Python calculator algorithm ahead of time in today\'s lab.',
-        lastMessageTime: now.subtract(const Duration(days: 5)),
-        lastMessageStatus: MessageStatus.read,
-        unreadCount: 0,
-      ),
-      ChatConversation(
-        id: 'school_pet_aarav',
-        peer: const StudentContact(
-          id: 'teacher_vikram_pet',
-          name: 'Coach Vikram Singh',
-          department: 'Physical Education & Games • Period 7',
-          section: 'Sports Department',
-          email: 'vikram.singh@intellischool.edu',
-          phone: '+91 98450 88776',
-          isOnline: false,
-          isFaculty: true,
-        ),
-        lastMessage:
-            'Aarav has been selected for the School Athletics 4x100m relay practice squad.',
-        lastMessageTime: now.subtract(const Duration(days: 6)),
-        lastMessageStatus: MessageStatus.read,
-        unreadCount: 0,
-      ),
-    ];
-  }
-
-  List<ChatMessage> _getMockMessagesFor(ChatConversation conversation) {
-    final now = DateTime.now();
-    final cid = conversation.id;
-    final teacher = conversation.peer;
-
-    if (cid == 'school_ct_aarav') {
-      return [
-        ChatMessage(
-          id: 'msg_ct_1',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Good morning Mrs. Sharma. Just checking how Aarav is doing in mathematics and overall classroom engagement.',
-          timestamp: now.subtract(const Duration(days: 2, hours: 4)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_ct_2',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Good morning Mr. Boora. Aarav has been doing very well. He scored 96/100 in the recent assessment and grasps quadratic equations quickly.',
-          timestamp: now.subtract(const Duration(days: 2, hours: 2)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_ct_3',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Thank you for the update! We made sure he spent extra time on exercise 4.2 practice problems yesterday.',
-          timestamp: now.subtract(const Duration(hours: 3)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_ct_4',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Aarav was very attentive in mathematics today. Please ensure he submits Chapter 4 homework tomorrow.',
-          timestamp: now.subtract(const Duration(minutes: 18)),
-          status: MessageStatus.delivered,
-        ),
-      ];
-    } else if (cid == 'school_principal') {
-      return [
-        ChatMessage(
-          id: 'msg_pr_1',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Respected Principal Madam, we wanted to confirm the schedule for the Class 10 board preparation orientation.',
-          timestamp: now.subtract(const Duration(days: 2, hours: 6)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_pr_2',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Warm greetings. The Parent-Teacher Open House is scheduled for this coming Saturday from 12:00 PM.',
-          timestamp: now.subtract(const Duration(days: 1, hours: 2)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_pr_3',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Thank you Dr. Meera, we have marked the calendar and will attend.',
-          timestamp: now.subtract(const Duration(hours: 20)),
-          status: MessageStatus.read,
-        ),
-      ];
-    } else if (cid == 'school_eng_aarav') {
-      return [
-        ChatMessage(
-          id: 'msg_eng_1',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Hello Mrs. Gupta, how did Aarav perform in the speaking and listening assessment?',
-          timestamp: now.subtract(const Duration(days: 2, hours: 1)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_eng_2',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Aarav scored 20/20 in the ASL speaking assessment. Excellent fluency and poise!',
-          timestamp: now.subtract(const Duration(days: 1, hours: 4)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_eng_3',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'That is wonderful to hear, thank you so much for mentoring him!',
-          timestamp: now.subtract(const Duration(days: 1, hours: 2)),
-          status: MessageStatus.read,
-        ),
-      ];
-    } else if (cid == 'school_sci_aarav') {
-      return [
-        ChatMessage(
-          id: 'msg_sci_1',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Good evening Mr. Verma, are the science practical records ready for parental review?',
-          timestamp: now.subtract(const Duration(days: 3)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_sci_2',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Please review and countersign Aarav\'s Science practical record book by Wednesday.',
-          timestamp: now.subtract(const Duration(days: 2)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_sci_3',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Sure sir, I will review all the experiment diagrams and countersign tonight.',
-          timestamp: now.subtract(const Duration(days: 1, hours: 10)),
-          status: MessageStatus.read,
-        ),
-      ];
-    } else if (cid == 'school_sst_aarav') {
-      return [
-        ChatMessage(
-          id: 'msg_sst_1',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Good day Mrs. Reddy, has Aarav submitted the 1857 Revolt history map work?',
-          timestamp: now.subtract(const Duration(days: 3, hours: 6)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_sst_2',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text: 'India Map Pointing activity was completed neatly and verified.',
-          timestamp: now.subtract(const Duration(days: 3)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_sst_3',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text: 'Thank you for confirming!',
-          timestamp: now.subtract(const Duration(days: 2, hours: 5)),
-          status: MessageStatus.read,
-        ),
-      ];
-    } else if (cid == 'school_hin_aarav') {
-      return [
-        ChatMessage(
-          id: 'msg_hin_1',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Hindi essay writing homework assigned. Aarav\'s vocabulary has noticeably improved.',
-          timestamp: now.subtract(const Duration(days: 4)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_hin_2',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Thank you Mr. Joshi, we will make sure he finishes the essay today.',
-          timestamp: now.subtract(const Duration(days: 3, hours: 22)),
-          status: MessageStatus.read,
-        ),
-      ];
-    } else if (cid == 'school_cs_aarav') {
-      return [
-        ChatMessage(
-          id: 'msg_cs_1',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Aarav completed the Python calculator program successfully in the lab session today.',
-          timestamp: now.subtract(const Duration(days: 5)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_cs_2',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Great! He enjoys coding and practicing logic at home as well.',
-          timestamp: now.subtract(const Duration(days: 4, hours: 20)),
-          status: MessageStatus.read,
-        ),
-      ];
-    } else if (cid == 'school_pe_aarav') {
-      return [
-        ChatMessage(
-          id: 'msg_pe_1',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Aarav has been selected for the School Inter-House Football Team for the upcoming tournament!',
-          timestamp: now.subtract(const Duration(days: 6)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_pe_2',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'That is exciting news Coach! He will definitely be present for morning practice.',
-          timestamp: now.subtract(const Duration(days: 5, hours: 18)),
-          status: MessageStatus.read,
-        ),
-      ];
-    } else if (cid == 'school_ct_ananya') {
-      return [
-        ChatMessage(
-          id: 'msg_an_ct_1',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text: 'Good afternoon Mrs. Reddy, how is Ananya doing in Class 7-B?',
-          timestamp: now.subtract(const Duration(hours: 3)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_an_ct_2',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text:
-              'Ananya participated enthusiastically in the classroom group discussion today.',
-          timestamp: now.subtract(const Duration(minutes: 35)),
-          status: MessageStatus.delivered,
-        ),
-      ];
-    } else {
-      // General fallback
-      return [
-        ChatMessage(
-          id: 'msg_${cid}_1',
-          conversationId: cid,
-          direction: MessageDirection.outgoing,
-          type: MessageContentType.text,
-          senderId: 'parent_user',
-          senderName: 'Raviteja Boora',
-          text:
-              'Hello ${teacher.name}, regarding ${teacher.department ?? "academic updates"}.',
-          timestamp: now.subtract(const Duration(days: 1)),
-          status: MessageStatus.read,
-        ),
-        ChatMessage(
-          id: 'msg_${cid}_2',
-          conversationId: cid,
-          direction: MessageDirection.incoming,
-          type: MessageContentType.text,
-          senderId: teacher.id,
-          senderName: teacher.name,
-          text: conversation.lastMessage ??
-              'Thank you for reaching out. We will keep you updated.',
-          timestamp: conversation.lastMessageTime ??
-              now.subtract(const Duration(hours: 2)),
-          status: MessageStatus.delivered,
-        ),
-      ];
-    }
   }
 
   void _openChat(BuildContext context, ChatConversation conversation) async {
@@ -776,16 +165,8 @@ class _ParentChatTabState extends State<ParentChatTab> {
     // Cache conversation so ChatScreen can load history
     await MessageCacheService.instance.upsertConversation(targetConversation);
 
-    // Seed fallback history only when offline/unseeded so sent or server
-    // messages are never overwritten.
-    if (!backendReady &&
-        MessageCacheService.instance
-            .loadMessages(targetConversation.id)
-            .isEmpty) {
-      final messages = _getMockMessagesFor(targetConversation);
-      await MessageCacheService.instance
-          .saveMessages(targetConversation.id, messages);
-    }
+    // No fabricated chat history: when offline/unseeded, leave the
+    // conversation empty rather than seeding demo messages.
 
     if (!context.mounted) return;
     await Navigator.of(context).push(
@@ -954,8 +335,9 @@ class _ParentChatTabState extends State<ParentChatTab> {
     }
 
     final serverList = _serverConversationsByChild[child.id];
-    final baseConversations =
-        serverList ?? _getSchoolFacultyConversations(child);
+    // No fake/demo conversations: show only real server data. Before the
+    // server responds, _isLoadingConversations keeps the spinner visible.
+    final baseConversations = serverList ?? const <ChatConversation>[];
     final allConversations = baseConversations
         .map((c) => _readConversationIds.contains(c.id) ? c.resetUnread() : c)
         .toList();
@@ -1071,6 +453,7 @@ class _ParentChatTabState extends State<ParentChatTab> {
                       size: 20, color: AppTheme.textSecondary(context)),
                   suffixIcon: _searchController.text.isNotEmpty
                       ? IconButton(
+                          tooltip: 'Clear',
                           icon: const Icon(Icons.clear_rounded, size: 16),
                           onPressed: () {
                             _searchController.clear();
@@ -1110,24 +493,57 @@ class _ParentChatTabState extends State<ParentChatTab> {
 
           // 4. Conversations List
           Expanded(
-            child: filtered.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Icon(Icons.forum_outlined,
-                            size: 48, color: AppTheme.textSecondary(context)),
-                        const SizedBox(height: 12),
-                        Text(
-                          'No faculty found matching search',
-                          style: TextStyle(
-                              color: AppTheme.textSecondary(context),
-                              fontSize: 14),
+            child: _isLoadingConversations
+                ? const Center(
+                    child: CircularProgressIndicator(
+                        color: AppTheme.accentTeal))
+                : _loadError != null
+                    ? Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.error_outline_rounded,
+                                size: 40, color: Color(0xFFEF4444)),
+                            const SizedBox(height: 12),
+                            Text(_loadError!,
+                                style: TextStyle(
+                                    color: AppTheme.textSecondary(context),
+                                    fontSize: 13)),
+                            const SizedBox(height: 16),
+                            OutlinedButton.icon(
+                              onPressed: () => _loadServerConversations(
+                                  studentId: child.id, forceRefresh: true),
+                              icon: const Icon(Icons.refresh_rounded, size: 16),
+                              label: const Text('Retry'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppTheme.accentTeal,
+                                side: BorderSide(
+                                    color: AppTheme.accentTeal
+                                        .withValues(alpha: 0.4)),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
-                  )
-                : RefreshIndicator(
+                      )
+                    : filtered.isEmpty
+                        ? Center(
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(Icons.forum_outlined,
+                                    size: 48,
+                                    color: AppTheme.textSecondary(context)),
+                                const SizedBox(height: 12),
+                                Text(
+                                  'No faculty found matching search',
+                                  style: TextStyle(
+                                      color: AppTheme.textSecondary(context),
+                                      fontSize: 14),
+                                ),
+                              ],
+                            ),
+                          )
+                        : RefreshIndicator(
                     color: const Color(0xFF2DD4BF),
                     onRefresh: () => _loadServerConversations(
                       studentId: child.id,

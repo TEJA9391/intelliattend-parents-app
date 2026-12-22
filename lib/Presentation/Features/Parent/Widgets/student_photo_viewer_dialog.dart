@@ -166,6 +166,7 @@ class StudentPhotoViewerDialog extends StatefulWidget {
             backgroundColor: Colors.black,
             elevation: 0,
             leading: IconButton(
+              tooltip: 'Back',
               icon: const Icon(Icons.arrow_back_ios_new_rounded,
                   color: Colors.white, size: 20),
               onPressed: () => Navigator.of(ctx).pop(),
@@ -405,6 +406,7 @@ class _StudentPhotoViewerDialogState extends State<StudentPhotoViewerDialog> {
                     ],
                   ),
                   IconButton(
+                    tooltip: 'Close',
                     icon: const Icon(Icons.close_rounded, size: 20),
                     onPressed: () => Navigator.of(context).pop(),
                     color: AppTheme.textSecondary(context),

@@ -6,8 +6,9 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 class AppConfig {
   AppConfig._();
 
-  /// Demo/offline auth fallback is active in debug builds, or only when
-  /// explicitly opted in via `--dart-define=ALLOW_DEMO_LOGIN=true`.
+  /// Demo/offline auth fallback: enabled in debug builds so developers can
+  /// log in with a local/test server; disabled in release unless explicitly
+  /// opted in via `--dart-define=ALLOW_DEMO_LOGIN=true`.
   static const bool allowOfflineDemoAuth =
       kDebugMode || bool.fromEnvironment('ALLOW_DEMO_LOGIN');
 

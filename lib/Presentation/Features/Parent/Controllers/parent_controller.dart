@@ -5,30 +5,50 @@ import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../../../Core/Models/websocket_event.dart';
 import '../../../../Core/Network/api_client.dart';
+import '../../../../Core/Services/force_logout_service.dart';
 import '../../../../Core/Services/hardware_service.dart';
 import '../../../../Core/Services/key_enrollment_service.dart';
 import '../../../../Data/Services/messaging_identity.dart';
 import '../../../../Services/faculty_service.dart';
 import '../../../../Services/notification_service.dart';
+import '../../../../Services/eta_notification_bridge.dart';
+import '../Models/trip_eta_status.dart';
+import '../../../../Services/parent_authorization_guard.dart';
 import '../../../../Services/parent_secure_storage.dart';
 import '../../../../Services/persistence_service.dart';
+import '../../../../Services/screen_protection_service.dart';
 import '../../../../Services/sync_fcm_handler.dart';
 import '../../../../Services/websocket_service.dart';
 import '../../../../Theme/theme_controller.dart';
 import '../Models/parent_models.dart';
 
-class ParentController extends ChangeNotifier {
+class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   StreamSubscription<WebSocketEvent>? _wsSubscription;
+  StreamSubscription<WsConnectionState>? _wsConnSubscription;
   StreamSubscription<Map<String, dynamic>>? _fcmSubscription;
+  final DateTime Function() _clock;
+  final bool Function()? _isWsConnectedOverride;
 
-  ParentController() {
-    _initMockData();
+  ParentController({
+    DateTime Function()? clock,
+    bool Function()? isWsConnectedOverride,
+  })  : _clock = clock ?? DateTime.now,
+        _isWsConnectedOverride = isWsConnectedOverride {
+    // No mock/demo data is seeded in any build. All data comes from the
+    // server or its local cache. Screens show honest empty states until the
+    // server responds.
     _wsSubscription = WebSocketService().events.listen(_handleWsEvent);
+    _wsConnSubscription =
+        WebSocketService().connectionState.listen(_handleWsConnectionState);
     _fcmSubscription = SyncFcmHandler.parentEvents.listen(_handleFcmEvent);
+    // Clear any notification left over from a previous process/session.
+    EtaNotificationBridge.instance.stop();
+    WidgetsBinding.instance.addObserver(this);
     _bootstrapLocalStorageAndSync();
   }
 
@@ -49,7 +69,15 @@ class ParentController extends ChangeNotifier {
       await _loadSavedParentName();
       await _loadSavedChildAvatars(prefs);
       await _loadSavedHealthRecords();
-      await fetchProfileFromServer();
+      // Single notify after cache load — render the first frame immediately.
+      // Server sync runs in the background so opening the app / switching
+      // tabs is never blocked by 8+ sequential network calls.
+      notifyListeners();
+      unawaited(fetchProfileFromServer().then((_) {
+        if (!_initialTransitLoaded) _initialTransitLoaded = true;
+        if (_hasServerChildren) unawaited(refreshActiveTransit());
+        if (!_disposed) notifyListeners();
+      }));
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[ParentSync] Bootstrap error: $e');
@@ -65,40 +93,25 @@ class ParentController extends ChangeNotifier {
       if (raw == null || raw.trim().isEmpty) return;
       final decoded = jsonDecode(raw);
       if (decoded is! List) return;
+      const legacyMockIds = {'child_1', 'child_2', 'child_3'};
       final loaded = decoded
           .whereType<Map>()
           .map((e) => ChildProfile.fromJson(Map<String, dynamic>.from(e)))
           .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+          .where((c) => !legacyMockIds.contains(c.id))
           .toList();
       if (loaded.isNotEmpty) {
-        if (loaded.every((c) => c.id == 'child_1' || c.id == 'child_2') &&
-            !loaded.any((c) => c.id == 'child_3')) {
-          final firstParts = loaded.first.name.trim().split(RegExp(r'\s+'));
-          final surname = firstParts.length > 1 ? firstParts.last : 'Boora';
-          loaded.add(
-            ChildProfile(
-              id: 'child_3',
-              name: 'Rohan $surname',
-              rollNumber: '08',
-              program: 'Class 4',
-              semester: 'Section C',
-              avatarUrl: 'preset:tech_boy',
-              bloodGroup: 'A+ve',
-              mentorName: 'Mrs. Meera Roy (Class Teacher)',
-              mentorPhone: '+91 98450 44556',
-              overallAttendance: 96.4,
-              academicYear: '2026 - 2027',
-            ),
-          );
-        }
         _children
           ..clear()
           ..addAll(loaded);
-        _hasServerChildren = true;
+        _childrenLoaded = true;
         if (!_children.any((c) => c.id == _activeChildId)) {
           _activeChildId = _children.first.id;
         }
-        notifyListeners();
+      } else {
+        // No valid cached children; keep empty until server sync.
+        _children.clear();
+        _childrenLoaded = false;
       }
     } catch (e) {
       debugPrint('[ParentSync] Failed to load cached children: $e');
@@ -195,24 +208,6 @@ class ParentController extends ChangeNotifier {
     _parentName = clean;
     MessagingIdentity.setParentName(clean);
 
-    if (clean.isNotEmpty && !_hasServerChildren) {
-      final parts =
-          clean.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
-      if (parts.length >= 2) {
-        final surname = parts.last;
-        for (int i = 0; i < _children.length; i++) {
-          final current = _children[i];
-          if (current.id == 'child_1' ||
-              current.id == 'child_2' ||
-              current.id == 'child_3') {
-            final childFirst = current.id == 'child_1'
-                ? 'Aarav'
-                : (current.id == 'child_2' ? 'Ananya' : 'Rohan');
-            _children[i] = current.copyWith(name: '$childFirst $surname');
-          }
-        }
-      }
-    }
 
     if (save) {
       unawaited(ParentSecureStorage.setParentFullName(clean));
@@ -260,6 +255,30 @@ class ParentController extends ChangeNotifier {
   /// Pulls official Guardian, Linked Children, Academic Attendance, Leaves,
   /// Bus Transit, Notices, Notifications & Medical Records from the school server.
   Future<void> fetchProfileFromServer() async {
+    // Fast server-reachability probe: connectivity can report "online" even
+    // when our backend is down. Probe a lightweight endpoint with a short
+    // timeout so we skip all 8+ sequential fetches when the server is
+    // unreachable (was causing ~2 min of loading on app open / tab switch).
+    try {
+      final results = await Connectivity().checkConnectivity();
+      final noNetwork = !results.any((r) => r != ConnectivityResult.none);
+      if (noNetwork) {
+        debugPrint('[ParentSync] No network — using cached data');
+        _initialSyncSettled = true;
+        return;
+      }
+      await ApiClient().dio
+          .get('/api/v1/time',
+              options: Options(extra: {'retry_count': 0}),
+              onReceiveProgress: null)
+          .timeout(const Duration(seconds: 2));
+      _initialSyncSettled = true;
+    } catch (e) {
+      debugPrint('[ParentSync] Server unreachable — using cached data: $e');
+      _initialSyncSettled = true;
+      return;
+    }
+
     try {
       final dio = ApiClient().dio;
 
@@ -272,8 +291,18 @@ class ParentController extends ChangeNotifier {
       try {
         final meRes = await dio.get('/api/v1/parent/auth/me');
         if (meRes.statusCode == 200 && meRes.data is Map) {
-          final raw = meRes.data['data'] is Map ? meRes.data['data'] : meRes.data;
+          final bodyMap = Map<String, dynamic>.from(meRes.data as Map);
+          final raw = bodyMap['data'] is Map ? bodyMap['data'] : bodyMap;
           final data = Map<String, dynamic>.from(raw as Map);
+          final rawSessionId =
+              (data['session_id'] ?? bodyMap['session_id'])?.toString().trim();
+          if (rawSessionId != null && rawSessionId.isNotEmpty) {
+            final currentSessionId =
+                await ParentSecureStorage.getAuthSessionId();
+            if (currentSessionId == null || currentSessionId.isEmpty) {
+              await ParentSecureStorage.setAuthSessionId(rawSessionId);
+            }
+          }
           final userMap = data['user'] is Map
               ? Map<String, dynamic>.from(data['user'] as Map)
               : null;
@@ -391,14 +420,18 @@ class ParentController extends ChangeNotifier {
               await dio.get('/api/v1/parent/students/${child.id}/transit');
           if (res.statusCode == 200 && res.data is Map) {
             final raw = res.data['data'] is Map ? res.data['data'] : res.data;
-            final transit = StudentBusTransit.fromJson(
+            final rawMap = Map<String, dynamic>.from(raw as Map);
+            final transit = StudentBusTransit.fromJson(child.id, rawMap);
+            final isRecentBoarding = transit.isOnBus &&
+                DateTime.now().difference(transit.boardedAt).inMinutes <= 2;
+            _applyLiveTransitUpdate(
               child.id,
-              Map<String, dynamic>.from(raw as Map),
+              transit,
+              emitLocalPush: isRecentBoarding,
+              addInboxEntry: isRecentBoarding,
+              rawPayload: rawMap,
+              shouldNotifyListeners: false,
             );
-            _childTransits[child.id] = transit;
-            if (transit.isOnBus) {
-              _transitSimulationTimer?.cancel();
-            }
           }
         } catch (_) {}
 
@@ -598,8 +631,10 @@ class ParentController extends ChangeNotifier {
       }
 
       notifyListeners();
+      _initialSyncSettled = true;
     } catch (e) {
       debugPrint('[ParentSync] fetchProfileFromServer error: $e');
+      _initialSyncSettled = true;
     }
   }
 
@@ -638,10 +673,30 @@ class ParentController extends ChangeNotifier {
         .toList();
     if (serverChildren.isEmpty) return;
 
+    // Dedupe: skip if the list is identical to current children.
+    final currentIds = _children.map((c) => c.id).toList();
+    final newIds = serverChildren.map((c) => c.id).toList();
+    if (currentIds.length == newIds.length &&
+        currentIds.toSet().containsAll(newIds) &&
+        newIds.toSet().containsAll(currentIds)) {
+      // Same set of children — only update fields if changed, no notify storm.
+      bool changed = false;
+      for (final sc in serverChildren) {
+        final idx = _children.indexWhere((c) => c.id == sc.id);
+        if (idx >= 0 && _children[idx] != sc) {
+          _children[idx] = sc;
+          changed = true;
+        }
+      }
+      if (changed) notifyListeners();
+      return;
+    }
+
     _children
       ..clear()
       ..addAll(serverChildren);
     _hasServerChildren = true;
+    _childrenLoaded = true;
     if (!_children.any((c) => c.id == _activeChildId)) {
       _activeChildId = _children.first.id;
     }
@@ -855,8 +910,16 @@ class ParentController extends ChangeNotifier {
 
   bool _isLoading = false;
   bool get isLoading => _isLoading;
+  bool _childrenLoaded = false;
+  bool get childrenLoaded => _childrenLoaded;
 
-  String _activeChildId = 'child_1';
+  // Set true once the first fetchProfileFromServer() attempt has settled
+  // (success or failure). Prevents an endless loading spinner when the server
+  // is unreachable and there is no cached data.
+  bool _initialSyncSettled = false;
+  bool get initialSyncSettled => _initialSyncSettled;
+
+  String _activeChildId = ''; // set when children load
   String get activeChildId => _activeChildId;
 
   final List<ChildProfile> _children = [];
@@ -878,6 +941,16 @@ class ParentController extends ChangeNotifier {
 
   bool isChildVisible(String childId) =>
       _visibleChildIds.isEmpty || _visibleChildIds.contains(childId);
+
+  /// Client-side authorization guard: only accept a childId that belongs to
+  /// the logged-in parent's authorized children. Prevents a poisoned
+  /// FCM/WS/deep-link payload from injecting another parent's child data.
+  /// When _children is empty (not yet loaded), allow (server is authority).
+  bool _isAuthorizedChild(String childId) =>
+      ParentAuthorizationGuard.isAuthorizedChild(
+        childId,
+        _children.map((c) => c.id),
+      );
 
   Future<void> _loadSavedVisibleChildIds() async {
     try {
@@ -962,9 +1035,24 @@ class ParentController extends ChangeNotifier {
         orElse: () => visible.first,
       );
     }
-    return _children.firstWhere(
-      (c) => c.id == _activeChildId,
-      orElse: () => _children.first,
+    if (_children.isNotEmpty) {
+      return _children.firstWhere(
+        (c) => c.id == _activeChildId,
+        orElse: () => _children.first,
+      );
+    }
+    return const ChildProfile(
+      id: '',
+      name: '',
+      rollNumber: '',
+      program: '',
+      semester: '',
+      avatarUrl: '',
+      bloodGroup: '',
+      mentorName: '',
+      mentorPhone: '',
+      overallAttendance: 0,
+      academicYear: '',
     );
   }
 
@@ -1031,8 +1119,12 @@ class ParentController extends ChangeNotifier {
   final List<ParentNotificationMessage> _notifications = [];
   List<ParentNotificationMessage> get notifications =>
       List.unmodifiable(_notifications);
-  int get unreadNotificationsCount =>
-      _notifications.where((n) => !n.isRead && !n.isArchived).length;
+  // Badge count only after the first server sync, so it never jumps from a
+  // transient local value to the real server count.
+  bool _notificationsSynced = false;
+  int get unreadNotificationsCount => !_notificationsSynced
+      ? 0
+      : _notifications.where((n) => !n.isRead && !n.isArchived).length;
   int get archivedNotificationsCount =>
       _notifications.where((n) => n.isArchived).length;
 
@@ -1151,19 +1243,687 @@ class ParentController extends ChangeNotifier {
   }
 
   void addNotification(ParentNotificationMessage message) {
+    // Dedup: FCM + WebSocket can deliver the same event. Guard by id and by
+    // near-identical title/message within a short window.
+    if (_notifications.any((n) => n.id == message.id)) return;
+    final now = DateTime.now();
+    final duplicate = _notifications.any((n) =>
+        n.title == message.title &&
+        n.message == message.message &&
+        now.difference(n.timestamp).inSeconds.abs() <= 30);
+    if (duplicate) return;
     _notifications.insert(0, message);
     notifyListeners();
   }
 
   // Real-time Bus Transit Tracking
   final Map<String, StudentBusTransit> _childTransits = {};
+
+  /// In-app ETA card state (active child). Updated by transit sync.
+  final ValueNotifier<TripEtaViewData?> activeEtaCard =
+      ValueNotifier<TripEtaViewData?>(null);
+  final Map<String, double> _etaProgressByChild = {};
+
+  /// Progress derived from live bus coordinates (0..1). Shared by the
+  /// in-app ETA card and the Android notification so both bars move together.
+  double etaProgressFor(String childId) => _etaProgressByChild[childId] ?? 0.0;
+
+  double _lastEtaProgress = 0.0;
+  String? _lastEtaTripId;
   Timer? _transitSimulationTimer;
+  Timer? _liveTransitPollTimer;
+  Duration? _activePollInterval;
+  final Map<String, Timer> _reachedAutoExitTimers = {};
+  final Map<String, int> _unconfirmedOffBusCounts = {};
+  final Map<String, DateTime> _lastLivePositionFixAt = {};
+  final Map<String, String> _lastLocationTripId = {};
+  final Map<String, String> _lastLocationRunId = {};
+  final Map<String, int> _lastLocationSeq = {};
+  final Map<String, DateTime> _lastLocationWallAt = {};
+  // Last accepted GPS fix per child (lat, lng, received-at, tripId). Used to
+  // reject implausible/backward position jumps from stale polls.
+  final Map<String, (double, double, DateTime, String)> _lastAcceptedFix = {};
+  final Set<String> _reboardResetPending = {};
+  final Map<String, bool> _busOnlineState = {};
+  final Map<String, DateTime> _busLastSeenState = {};
+  bool _disposed = false;
+  final Set<String> _notifiedTransitStages = {};
 
   StudentBusTransit? get activeChildTransit => _childTransits[_activeChildId];
   StudentBusTransit? childTransit(String childId) => _childTransits[childId];
   bool get isChildOnBus => _childTransits[_activeChildId]?.isOnBus ?? false;
   bool isChildIdOnBus(String childId) =>
       _childTransits[childId]?.isOnBus ?? false;
+
+  /// First child currently on an active bus trip, if any.
+  String? get onBusChildId {
+    for (final e in _childTransits.entries) {
+      if (e.value.isOnBus) return e.key;
+    }
+    return null;
+  }
+
+  StudentBusTransit? get onBusTransit {
+    final id = onBusChildId;
+    return id == null ? null : _childTransits[id];
+  }
+
+  bool get _isWsConnected =>
+      _isWsConnectedOverride?.call() ?? WebSocketService().isConnected;
+
+  @visibleForTesting
+  Duration? get activeTransitPollIntervalForTest => _activePollInterval;
+
+  @visibleForTesting
+  void handleWsConnectionStateForTest(WsConnectionState state) =>
+      _handleWsConnectionState(state);
+
+  @visibleForTesting
+  void handleWsEventForTest(WebSocketEvent event) => _handleWsEvent(event);
+
+  /// Applies an incoming transit FCM payload (e.g. from tapping a notification).
+  void applyTransitNotificationPayload(Map<String, dynamic> data) =>
+      _handleFcmEvent(data);
+
+  @visibleForTesting
+  void handleFcmEventForTest(Map<String, dynamic> data) =>
+      _handleFcmEvent(data);
+
+  Future<void> fetchChildTransit(
+    String childId, {
+    bool notifyAlert = true,
+  }) async {
+    if (_disposed || childId.trim().isEmpty) return;
+    try {
+      final dio = ApiClient().dio;
+      final res = await dio.get('/api/v1/parent/students/$childId/transit');
+      if (res.statusCode == 200 && res.data is Map) {
+        final raw = res.data['data'] is Map ? res.data['data'] : res.data;
+        final rawMap = Map<String, dynamic>.from(raw as Map);
+        final transit = StudentBusTransit.fromJson(childId, rawMap);
+        _applyLiveTransitUpdate(
+          childId,
+          transit,
+          emitLocalPush: notifyAlert,
+          addInboxEntry: notifyAlert,
+          rawPayload: rawMap,
+        );
+      }
+    } catch (_) {}
+  }
+
+  bool _initialTransitLoaded = false;
+
+  /// True once the first full transit refresh has completed. The dashboard
+  /// shows a loading placeholder until then instead of flashing the
+  /// Enrolled card before (possibly) switching to the live bus map.
+  bool get initialTransitLoaded => _initialTransitLoaded;
+  bool get hasServerChildren => _hasServerChildren;
+
+  Future<void> refreshActiveTransit() async {
+    if (_disposed) return;
+    try {
+      final liveIds = _childTransits.entries
+          .where((e) => e.value.isOnBus && e.value.isServerStream)
+          .map((e) => e.key)
+          .toSet();
+      if (_hasServerChildren) {
+        // Cold start/resume: the on-bus child may not be the selected child,
+        // so refresh every visible child's transit (few children; cheap).
+        liveIds.addAll(children.map((c) => c.id));
+        if (_activeChildId.isNotEmpty) liveIds.add(_activeChildId);
+      }
+      for (final childId in liveIds) {
+        if (_disposed) return;
+        await fetchChildTransit(childId, notifyAlert: true);
+      }
+    } finally {
+      // Only release the placeholder once real (cached/server) children are
+      // known AND a refresh ran for them. A refresh that raced ahead of
+      // child loading (dummy seed ids) must not lift the placeholder.
+      if (!_initialTransitLoaded && !_disposed && _hasServerChildren) {
+        _initialTransitLoaded = true;
+        notifyListeners();
+      }
+    }
+  }
+
+  void _handleWsConnectionState(WsConnectionState state) {
+    if (_disposed) return;
+    if (state == WsConnectionState.connected) {
+      unawaited(refreshActiveTransit());
+    }
+    _syncLiveTransitPolling();
+  }
+
+  void _syncLiveTransitPolling() {
+    if (_disposed) return;
+    final hasLiveBus =
+        _childTransits.values.any((t) => t.isOnBus && t.isServerStream);
+    if (hasLiveBus) {
+      final desiredInterval = _isWsConnected
+          ? const Duration(seconds: 60)
+          : const Duration(seconds: 12);
+      if (_liveTransitPollTimer == null ||
+          !_liveTransitPollTimer!.isActive ||
+          _activePollInterval != desiredInterval) {
+        _liveTransitPollTimer?.cancel();
+        _activePollInterval = desiredInterval;
+        _liveTransitPollTimer = Timer.periodic(
+          desiredInterval,
+          (_) {
+            if (_disposed) return;
+            unawaited(refreshActiveTransit());
+          },
+        );
+      }
+    } else {
+      _liveTransitPollTimer?.cancel();
+      _liveTransitPollTimer = null;
+      _activePollInterval = null;
+    }
+  }
+
+  void _resetLocationSeqTracking(String childId) {
+    _lastLocationSeq.remove(childId);
+    _lastLocationRunId.remove(childId);
+    _lastLocationWallAt.remove(childId);
+    _lastAcceptedFix.remove(childId);
+  }
+
+  void _applyLiveTransitUpdate(
+    String childId,
+    StudentBusTransit incoming, {
+    required bool emitLocalPush,
+    required bool addInboxEntry,
+    Map<String, dynamic>? rawPayload,
+    bool shouldNotifyListeners = true,
+  }) {
+    if (_disposed) return;
+    _transitSimulationTimer?.cancel();
+    _transitSimulationTimer = null;
+
+    var incomingTransit = incoming;
+    final previous = _childTransits[childId];
+    if (previous != null &&
+        previous.isServerStream &&
+        incomingTransit.tripId != null &&
+        incomingTransit.tripId!.isNotEmpty &&
+        _lastLocationTripId[childId] != null &&
+        _lastLocationTripId[childId] != incomingTransit.tripId) {
+      _resetLocationSeqTracking(childId);
+      _reboardResetPending.remove(childId);
+      _lastLocationTripId[childId] = incomingTransit.tripId!;
+    } else if (incomingTransit.tripId != null &&
+        incomingTransit.tripId!.isNotEmpty) {
+      _lastLocationTripId[childId] = incomingTransit.tripId!;
+    }
+
+    // Reset seq tracking on confirmed arrival (OUT) and on a new IN after OUT.
+    final isNewInAfterOut = incomingTransit.isOnBus &&
+        !incomingTransit.isConfirmedArrival &&
+        (_reboardResetPending.remove(childId) ||
+            (previous != null &&
+                (!previous.isOnBus || previous.isConfirmedArrival)) ||
+            (incomingTransit.stage == TransitStage.boarded &&
+                previous != null &&
+                incomingTransit.hasExplicitBoardedAt &&
+                incomingTransit.boardedAt.isAfter(
+                    previous.boardedAt.add(const Duration(seconds: 1)))));
+    if (incomingTransit.isConfirmedArrival) {
+      _resetLocationSeqTracking(childId);
+      _reboardResetPending.add(childId);
+    } else if (isNewInAfterOut) {
+      _resetLocationSeqTracking(childId);
+    }
+
+    final incomingRunId = incomingTransit.runId;
+    final prevRunId = _lastLocationRunId[childId] ?? previous?.runId;
+    final runChanged = incomingRunId != null &&
+        incomingRunId.isNotEmpty &&
+        prevRunId != null &&
+        prevRunId.isNotEmpty &&
+        incomingRunId != prevRunId;
+    if (runChanged) {
+      _lastLocationSeq.remove(childId);
+      _lastLocationWallAt.remove(childId);
+    }
+    if (incomingRunId != null && incomingRunId.isNotEmpty) {
+      _lastLocationRunId[childId] = incomingRunId;
+    }
+
+    // Never allow /transit polls or stale snapshots to overwrite newer WS coordinates
+    // within the same trip_id and run_id.
+    final knownSeq = _lastLocationSeq[childId];
+    final sameTripAsPrevious = previous == null ||
+        incomingTransit.tripId == null ||
+        previous.tripId == null ||
+        incomingTransit.tripId == previous.tripId;
+    final sameRunAsKnown = incomingRunId == null ||
+        prevRunId == null ||
+        incomingRunId == prevRunId;
+    if (previous != null &&
+        previous.isServerStream &&
+        previous.isOnBus &&
+        sameTripAsPrevious &&
+        sameRunAsKnown &&
+        !isNewInAfterOut &&
+        !incomingTransit.isConfirmedArrival &&
+        incomingTransit.lastSeq != null &&
+        knownSeq != null &&
+        incomingTransit.lastSeq! <= knownSeq) {
+      incomingTransit = incomingTransit.copyWith(
+        currentLat: previous.currentLat,
+        currentLng: previous.currentLng,
+        currentSpeed: previous.currentSpeed,
+        isMoving: previous.isMoving,
+        heading: previous.heading,
+        lastSeq: previous.lastSeq,
+        runId: previous.runId,
+        lastFixReceivedAt: previous.lastFixReceivedAt,
+        updateIntervalMs: previous.updateIntervalMs,
+      );
+    } else if (!incomingTransit.isConfirmedArrival &&
+        incomingTransit.lastSeq != null &&
+        (knownSeq == null || incomingTransit.lastSeq! > knownSeq)) {
+      _lastLocationSeq[childId] = incomingTransit.lastSeq!;
+    }
+
+    // Monotonic position guard (observed on device: bus moving forwards then
+    // jumping backwards between WS frames and REST polls). Reject a fix when:
+    //  - implied speed from the last accepted fix is implausible (>140 km/h), or
+    //  - it has no newer sequence and moves the bus >150 m farther from the
+    //    destination than the last accepted fix while the bus was moving.
+    // Rejected fixes keep the previous position/speed so the puck never
+    // teleports backwards; other trip fields still update.
+    if (previous != null &&
+        previous.isServerStream &&
+        previous.isOnBus &&
+        incomingTransit.isOnBus &&
+        !incomingTransit.isConfirmedArrival &&
+        sameTripAsPrevious &&
+        sameRunAsKnown &&
+        !isNewInAfterOut &&
+        incomingTransit.currentLat.abs() > 0.0001 &&
+        incomingTransit.currentLng.abs() > 0.0001) {
+      final lastFix = _lastAcceptedFix[childId];
+      final tripKey = incomingTransit.tripId ?? previous.tripId ?? '';
+      var rejectPosition = false;
+      if (lastFix != null && lastFix.$4 == tripKey) {
+        final dtSec = _clock().difference(lastFix.$3).inMilliseconds / 1000.0;
+        final hopKm = _haversineKm(lastFix.$1, lastFix.$2,
+            incomingTransit.currentLat, incomingTransit.currentLng);
+        final impliedKmh =
+            dtSec > 0.5 ? (hopKm / dtSec) * 3600.0 : double.infinity;
+        if (impliedKmh > 140) rejectPosition = true;
+
+        final destLat = incomingTransit.destLat;
+        final destLng = incomingTransit.destLng;
+        final hasDest = destLat.abs() > 0.0001 || destLng.abs() > 0.0001;
+        if (!rejectPosition &&
+            hasDest &&
+            incomingTransit.lastSeq == null &&
+            previous.isVehicleMoving) {
+          final prevToDest =
+              _haversineKm(lastFix.$1, lastFix.$2, destLat, destLng);
+          final newToDest = _haversineKm(incomingTransit.currentLat,
+              incomingTransit.currentLng, destLat, destLng);
+          if (newToDest > prevToDest + 0.15) rejectPosition = true;
+        }
+      }
+      if (rejectPosition) {
+        incomingTransit = incomingTransit.copyWith(
+          currentLat: previous.currentLat,
+          currentLng: previous.currentLng,
+          currentSpeed: previous.currentSpeed,
+          isMoving: previous.isMoving,
+          heading: previous.heading,
+        );
+      } else {
+        _lastAcceptedFix[childId] = (
+          incomingTransit.currentLat,
+          incomingTransit.currentLng,
+          _clock(),
+          tripKey,
+        );
+      }
+    }
+
+    if (incomingTransit.isOnBus) {
+      _unconfirmedOffBusCounts[childId] = 0;
+      if (incomingTransit.hasValidGps ||
+          previous == null ||
+          !previous.isOnBus) {
+        _lastLivePositionFixAt[childId] = _clock();
+      }
+    } else if (previous != null &&
+        previous.isOnBus &&
+        previous.isServerStream &&
+        !incomingTransit.isConfirmedArrival) {
+      final streak = (_unconfirmedOffBusCounts[childId] ?? 0) + 1;
+      final lastFixAt = _lastLivePositionFixAt[childId] ?? previous.boardedAt;
+      final noFixAge = _clock().difference(lastFixAt);
+      final staleNoFix = noFixAge >= const Duration(minutes: 5);
+      if (streak < 3 && !staleNoFix) {
+        _unconfirmedOffBusCounts[childId] = streak;
+        if (kDebugMode) {
+          debugPrint(
+            '[ParentTransit] Ignored unconfirmed is_on_bus=false during IN trip '
+            'for child=$childId (streak=$streak/3, noFixAge=${noFixAge.inSeconds}s, '
+            'stage=${incomingTransit.stage.name}, reachedAt=${incomingTransit.reachedAt})',
+          );
+        }
+        return;
+      }
+      if (kDebugMode) {
+        debugPrint(
+          '[ParentTransit] Releasing stale live trip for child=$childId '
+          '(unconfirmedStreak=$streak, noFixAge=${noFixAge.inSeconds}s)',
+        );
+      }
+      _unconfirmedOffBusCounts.remove(childId);
+      _lastLivePositionFixAt.remove(childId);
+    } else if (incomingTransit.isConfirmedArrival) {
+      _unconfirmedOffBusCounts.remove(childId);
+      _lastLivePositionFixAt.remove(childId);
+    }
+    var transit = (previous != null && previous.isServerStream)
+        ? incomingTransit.mergeWithPrevious(previous)
+        : incomingTransit;
+    final confirmedEnd =
+        transit.isServerStream ? transit.isConfirmedArrival : transit.isReached;
+    if (confirmedEnd &&
+        transit.reachedAt == null &&
+        transit.deboardedAt == null) {
+      transit = transit.copyWith(reachedAt: DateTime.now());
+    }
+    // Keep ZomatoBusTrackingCard visible for 5 s on OUT arrival before
+    // returning to Enrolled Student card (matches FullscreenOnlyMapView).
+    if (previous != null &&
+        previous.isOnBus &&
+        confirmedEnd &&
+        !transit.isOnBus) {
+      transit = transit.copyWith(isOnBus: true);
+    }
+    _childTransits[childId] = transit;
+    _syncLiveTransitPolling();
+    _updateBusTripProgressNotification(childId, transit,
+        isInitialRestore: previous == null);
+
+    if (transit.isOnBus && confirmedEnd) {
+      _reachedAutoExitTimers[childId] ??= Timer(
+        const Duration(seconds: 5),
+        () {
+          _reachedAutoExitTimers.remove(childId);
+          if (_disposed) return;
+          final active = _childTransits[childId];
+          final activeConfirmed = active != null &&
+              (active.isServerStream
+                  ? active.isConfirmedArrival
+                  : active.isReached);
+          if (active != null && active.isOnBus && activeConfirmed) {
+            tapRfidDeboardBus(childId);
+          }
+        },
+      );
+    } else {
+      _reachedAutoExitTimers.remove(childId)?.cancel();
+    }
+
+    // Only notify on a genuine mid-session transition — never on initial
+    // app-open cache restore (previous == null), which would create phantom
+    // notifications when no bus trip is actually running.
+    final isBoardingTransition = previous != null &&
+        transit.isOnBus &&
+        (!previous.isOnBus || !previous.isServerStream);
+    final isStageTransition = previous != null &&
+        previous.isServerStream &&
+        previous.stage != transit.stage &&
+        (transit.stage == TransitStage.approachingCampus ||
+            transit.stage == TransitStage.droppedAtCampus ||
+            transit.stage == TransitStage.reachedSchool ||
+            transit.stage == TransitStage.reachedHome);
+    // No notification for initial reached-state restore on app open.
+    const bool isInitialReached = false;
+
+    if (isBoardingTransition || isStageTransition || isInitialReached) {
+      final stageKey = isBoardingTransition ? 'boarded' : transit.stage.name;
+      final tripKey = (transit.tripId?.isNotEmpty == true)
+          ? transit.tripId!
+          : '${transit.boardedAt.millisecondsSinceEpoch ~/ 60000}';
+      final dedupKey = '$childId:$tripKey:$stageKey';
+
+      if (!_notifiedTransitStages.contains(dedupKey)) {
+        _notifiedTransitStages.add(dedupKey);
+        final child = _children.firstWhere(
+          (c) => c.id == childId,
+          orElse: () => _children.first,
+        );
+        final pickup = transit.pickupLocation.trim().isNotEmpty
+            ? transit.pickupLocation.trim()
+            : (transit.routeName.trim().isNotEmpty
+                ? transit.routeName.trim()
+                : 'Pick Up Point');
+        final busLabel = transit.busNumber.trim().isNotEmpty
+            ? transit.busNumber.trim()
+            : 'school bus';
+        final destLabel = transit.destinationCampus.trim().isNotEmpty
+            ? transit.destinationCampus.trim()
+            : transit.destinationTitle;
+
+        final String alertTitle;
+        final String alertBody;
+        if (transit.isReached) {
+          alertTitle = transit.reachedCelebrationTitle;
+          alertBody =
+              '${child.name} safely alighted from $busLabel at $destLabel.';
+        } else if (transit.stage == TransitStage.approachingCampus) {
+          alertTitle = 'Bus Approaching ${transit.destinationTitle}';
+          alertBody = '${child.name}\'s bus ($busLabel) is nearing $destLabel.';
+        } else {
+          alertTitle = 'Bus Started from $pickup';
+          alertBody =
+              '${child.name} tapped RFID and boarded $busLabel. Live GPS tracking is active.';
+        }
+
+        if (addInboxEntry) {
+          final inboxId = 'transit_${dedupKey.hashCode}';
+          if (!_notifications.any((n) => n.id == inboxId)) {
+            _notifications.insert(
+              0,
+              ParentNotificationMessage(
+                id: inboxId,
+                title: alertTitle,
+                message: alertBody,
+                senderName: 'Campus Transport Authority',
+                senderRole: 'RFID Bus Telemetry',
+                senderDepartment: 'Security & Fleet Operations',
+                senderType: NotificationSenderType.authority,
+                childId: childId,
+                childName: child.name,
+                timestamp: DateTime.now(),
+                priority: NotificationPriority.info,
+                actionLabel: 'View Live Map',
+                actionRoute: 'bus_transit:$childId',
+                isRead: false,
+              ),
+            );
+          }
+        }
+
+        // Keep the Uber-style live notification in sync with every transit update.
+        _updateBusTripProgressNotification(childId, transit,
+            isInitialRestore: previous == null);
+
+        if (emitLocalPush &&
+            SyncFcmHandler.claimTransitNotification(childId, stageKey)) {
+          final pushPrefix = transit.isReached ? '✅ ' : '🚌 ';
+          try {
+            unawaited(
+              NotificationService()
+                  .showNotification(
+                    id: (childId.hashCode ^ stageKey.hashCode) & 0x7FFFFFFF,
+                    title: '$pushPrefix$alertTitle',
+                    body: alertBody,
+                    payload: 'bus_transit_update:$childId',
+                  )
+                  .catchError((_) {}),
+            );
+          } catch (_) {}
+        }
+      }
+    }
+
+    if (shouldNotifyListeners && !_disposed) {
+      notifyListeners();
+    }
+  }
+
+  static double _haversineKm(
+      double lat1, double lng1, double lat2, double lng2) {
+    const r = 6371.0;
+    final dLat = (lat2 - lat1) * (pi / 180.0);
+    final dLng = (lng2 - lng1) * (pi / 180.0);
+    final a = (sin(dLat / 2) * sin(dLat / 2)) +
+        (cos(lat1 * (pi / 180.0)) *
+            cos(lat2 * (pi / 180.0)) *
+            sin(dLng / 2) *
+            sin(dLng / 2));
+    return r * 2 * atan2(sqrt(a), sqrt(1 - a));
+  }
+
+  void _updateBusTripProgressNotification(
+      String childId, StudentBusTransit transit,
+      {bool isInitialRestore = false}) {
+    final confirmedEnd =
+        transit.isServerStream ? transit.isConfirmedArrival : transit.isReached;
+
+    // Never post ETA notifications from a stale/cached "arrived" state on
+    // app-open restore — only from a genuine live trip transition.
+    if (isInitialRestore && (confirmedEnd || !transit.isOnBus)) {
+      EtaNotificationBridge.instance.stop();
+      if (childId == _activeChildId) activeEtaCard.value = null;
+      return;
+    }
+
+    // Compute progress (0..1) from real movement.
+    final startLat = transit.pickupLat;
+    final startLng = transit.pickupLng;
+    final destLat = transit.destLat;
+    final destLng = transit.destLng;
+    final busPos = transit.liveBusPosition;
+    final busLat = busPos.$1;
+    final busLng = busPos.$2;
+
+    double? totalKm = transit.distanceKm;
+    if ((totalKm == null || totalKm <= 0) &&
+        startLat != null &&
+        startLng != null &&
+        (destLat.abs() > 0.0001 || destLng.abs() > 0.0001)) {
+      final d = _haversineKm(startLat, startLng, destLat, destLng);
+      if (d > 0.05) totalKm = d;
+    }
+
+    double? movedKm;
+    if (startLat != null && startLng != null && busLat.abs() > 0.0001) {
+      final d = _haversineKm(startLat, startLng, busLat, busLng);
+      if (d >= 0.03) movedKm = d; // ignore GPS jitter (<30m)
+    }
+    if (transit.distanceKm != null &&
+        transit.distanceKm! > 0 &&
+        transit.remainingKm > 0) {
+      movedKm = (transit.distanceKm! - transit.remainingKm)
+          .clamp(0.0, transit.distanceKm!);
+    }
+
+    double progress = 0.0;
+    if (movedKm != null && totalKm != null && totalKm > 0) {
+      progress = (movedKm / totalKm).clamp(0.0, 1.0);
+    } else if (transit.progressFraction > 0.01) {
+      progress = transit.progressFraction.clamp(0.0, 1.0);
+    }
+
+    // Never jump backwards on late/out-of-order updates unless trip restarted.
+    final tripId = transit.tripId ?? '';
+    final tripChanged = tripId.isNotEmpty && tripId != (_lastEtaTripId ?? '');
+    if (tripChanged) {
+      _lastEtaProgress = 0.0;
+      _lastEtaTripId = tripId;
+      EtaNotificationBridge.instance.reset();
+    } else {
+      if (tripId.isNotEmpty) _lastEtaTripId = tripId;
+      if (!confirmedEnd && progress < _lastEtaProgress - 0.03) {
+        progress = _lastEtaProgress;
+      }
+    }
+    if (progress > _lastEtaProgress) _lastEtaProgress = progress;
+    if (confirmedEnd) progress = 1.0;
+
+    _etaProgressByChild[childId] = progress;
+
+    final isHomeTrip = transit.destinationType == TransitDestinationType.home;
+    final destLabel = isHomeTrip ? 'Home' : 'Campus';
+    final busLabel = transit.busNumber.split('(').first.trim();
+
+    final etaStatus =
+        TripEtaStatus.fromTransit(transit, computedProgress: progress);
+    final viewData = TripEtaViewData(
+      childId: childId,
+      busNumber: busLabel,
+      destinationLabel: destLabel,
+      driverName: transit.driverName,
+      driverPhone: transit.driverPhone,
+      driverPhotoUrl: null,
+      status: etaStatus,
+      progressPercent: (progress * 100).round().clamp(0, 100),
+    );
+
+    // Update in-app card for active child.
+    if (childId == _activeChildId) {
+      if (!transit.isOnBus && !confirmedEnd) {
+        activeEtaCard.value = null;
+      } else {
+        activeEtaCard.value = viewData;
+      }
+    }
+
+    if (!transit.isOnBus || confirmedEnd) {
+      // Only announce "arrived" when a live trip genuinely transitioned to
+      // arrived (mid-session). On app-open restore, just stop the notification.
+      if (confirmedEnd && !isInitialRestore) {
+        EtaNotificationBridge.instance.update(
+          title: etaStatus.title,
+          statusText: etaStatus.statusText,
+          etaLabel: etaStatus.etaLabel,
+          etaSubLabel: etaStatus.etaSubLabel,
+          etaCaption: etaStatus.etaCaption,
+          progressPercent: 100,
+          driverName: transit.driverName,
+          driverPhone: transit.driverPhone,
+          completed: true,
+          isHomeTrip: isHomeTrip,
+          force: true,
+        );
+      } else {
+        EtaNotificationBridge.instance.stop();
+      }
+      return;
+    }
+
+    // Throttled native ETA notification (Android). No-op on other platforms.
+    EtaNotificationBridge.instance.update(
+      title: etaStatus.title,
+      statusText: etaStatus.statusText,
+      etaLabel: etaStatus.etaLabel,
+      etaSubLabel: etaStatus.etaSubLabel,
+      etaCaption: etaStatus.etaCaption,
+      progressPercent: (progress * 100).round().clamp(0, 100),
+      driverName: transit.driverName,
+      driverPhone: transit.driverPhone,
+      completed: false,
+      isHomeTrip: isHomeTrip,
+    );
+  }
 
   void tapRfidBoardBus(String childId) {
     final existing = _childTransits[childId];
@@ -1195,28 +1955,28 @@ class ParentController extends ChangeNotifier {
     _childTransits[childId] = existing.copyWith(
       isOnBus: true,
       boardedAt: DateTime.now(),
-      progressFraction: 0.12,
-      estimatedMinutes: 14,
-      remainingKm: 4.8,
-      currentSpeed: 36.0,
       stage: TransitStage.boarded,
       destinationType: destType,
       destinationCampus: destTitle,
       routeName: routeTitle,
-      stops: _updateStopsProgress(existing.stops, 0.12),
     );
 
     _startTransitTimer();
+    _updateBusTripProgressNotification(childId, _childTransits[childId]!);
     notifyListeners();
 
     // Trigger instant system push alert to parent
     final child = _children.firstWhere((c) => c.id == childId,
         orElse: () => _children.first);
-    NotificationService().showNotification(
-      id: childId.hashCode,
-      title: '🚌 Bus Boarded Alert',
-      body:
-          '${child.name} has tapped their RFID card and boarded ${existing.busNumber}. Live tracking is active.',
+    unawaited(
+      NotificationService()
+          .showNotification(
+            id: childId.hashCode,
+            title: '🚌 Bus Boarded Alert',
+            body:
+                '${child.name} has tapped their RFID card and boarded ${existing.busNumber}. Live tracking is active.',
+          )
+          .catchError((_) {}),
     );
     addNotification(
       ParentNotificationMessage(
@@ -1241,6 +2001,7 @@ class ParentController extends ChangeNotifier {
   void tapRfidDeboardBus(String childId) {
     final existing = _childTransits[childId];
     if (existing == null) return;
+    EtaNotificationBridge.instance.stop();
 
     final reachedStage =
         existing.destinationType == TransitDestinationType.school
@@ -1269,11 +2030,15 @@ class ParentController extends ChangeNotifier {
     final placeName = existing.destinationType == TransitDestinationType.school
         ? 'Campus'
         : 'Home';
-    NotificationService().showNotification(
-      id: childId.hashCode + 1,
-      title: '🏡 Safely Arrived at $placeName',
-      body:
-          '${child.name} has safely reached $placeName (${existing.destinationCampus}). Live location tracking exited.',
+    unawaited(
+      NotificationService()
+          .showNotification(
+            id: childId.hashCode + 1,
+            title: '🏡 Safely Arrived at $placeName',
+            body:
+                '${child.name} has safely reached $placeName (${existing.destinationCampus}). Live location tracking exited.',
+          )
+          .catchError((_) {}),
     );
     addNotification(
       ParentNotificationMessage(
@@ -1324,11 +2089,13 @@ class ParentController extends ChangeNotifier {
 
       for (final childId in _childTransits.keys) {
         final current = _childTransits[childId];
-        if (current != null && current.isOnBus) {
+        // NEVER simulate movement/ETA for real server-stream trips.
+        // Server/WS is the only source of truth for live bus GPS/ETA.
+        if (current != null && current.isOnBus && !current.isServerStream) {
           // If already reached destination, automatically exit live tracking
           if (current.isReached) {
             final targetChildId = childId;
-            Timer(const Duration(milliseconds: 1500), () {
+            Timer(const Duration(seconds: 5), () {
               final active = _childTransits[targetChildId];
               if (active != null && active.isOnBus) {
                 tapRfidDeboardBus(targetChildId);
@@ -1372,9 +2139,9 @@ class ParentController extends ChangeNotifier {
             );
             anyUpdated = true;
 
-            // Automatically exit location tracking and return to dashboard after arriving
+            // Automatically exit location tracking and return to dashboard after 5s
             final targetChildId = childId;
-            Timer(const Duration(milliseconds: 2000), () {
+            Timer(const Duration(seconds: 5), () {
               final active = _childTransits[targetChildId];
               if (active != null && active.isOnBus) {
                 tapRfidDeboardBus(targetChildId);
@@ -1447,19 +2214,21 @@ class ParentController extends ChangeNotifier {
         }
         return;
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ParentSync] attendance fetch skipped for $childId: $e');
+    }
 
     // Fallback to split endpoints (/attendance/today or alias /attendance/logs)
     try {
       Response<dynamic> res;
       try {
-        res = await dio
-            .get('/api/v1/parent/students/$childId/attendance/today');
+        res =
+            await dio.get('/api/v1/parent/students/$childId/attendance/today');
       } on DioException catch (e) {
         final code = e.response?.statusCode;
         if (code == 404 || code == 405) {
-          res = await dio
-              .get('/api/v1/parent/students/$childId/attendance/logs');
+          res =
+              await dio.get('/api/v1/parent/students/$childId/attendance/logs');
         } else {
           rethrow;
         }
@@ -1479,7 +2248,9 @@ class ParentController extends ChangeNotifier {
               .toList();
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ParentSync] attendance today fetch skipped for $childId: $e');
+    }
 
     try {
       final res =
@@ -1496,7 +2267,9 @@ class ParentController extends ChangeNotifier {
               .toList();
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ParentSync] attendance subjects fetch skipped for $childId: $e');
+    }
   }
 
   Future<void> _fetchChildLeaves(String childId) async {
@@ -1518,7 +2291,9 @@ class ParentController extends ChangeNotifier {
           notifyListeners();
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ParentSync] leaves fetch skipped for $childId: $e');
+    }
   }
 
   Future<void> _refreshInboxAndNotices() async {
@@ -1564,7 +2339,9 @@ class ParentController extends ChangeNotifier {
           }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('[ParentSync] inbox/notice fetch skipped: $e');
+    }
     notifyListeners();
   }
 
@@ -1576,16 +2353,43 @@ class ParentController extends ChangeNotifier {
         (data['student_id'] ?? data['child_id'] ?? _activeChildId).toString();
     switch (type) {
       case 'bus_transit_update':
-        _transitSimulationTimer?.cancel();
-        _transitSimulationTimer = null;
-        _childTransits[studentId] = StudentBusTransit.fromJson(studentId, data);
-        notifyListeners();
+      case 'bus_location_update':
+      case 'bus_position_update':
+      case 'bus_gps_update':
+      case 'rfid_tap':
+        if (!_isAuthorizedChild(studentId)) {
+          debugPrint('[ParentAuth] Rejected unauthorized student_id from FCM transit: $studentId');
+          break;
+        }
+        final rawPayload = data['transit'] is Map
+            ? Map<String, dynamic>.from(data['transit'] as Map)
+            : (data['data'] is Map
+                ? Map<String, dynamic>.from(data['data'] as Map)
+                : Map<String, dynamic>.from(data));
+        final transit = StudentBusTransit.fromJson(studentId, rawPayload);
+        // Background/foreground FCM banner is handled by SyncFcmHandler;
+        // update live map immediately and record an in-app notification item.
+        _applyLiveTransitUpdate(
+          studentId,
+          transit,
+          emitLocalPush: false,
+          addInboxEntry: true,
+          rawPayload: rawPayload,
+        );
       case 'gate_scan_alert':
         unawaited(_refreshInboxAndNotices());
       case 'attendance_alert':
+        if (!_isAuthorizedChild(studentId)) {
+          debugPrint('[ParentAuth] Rejected unauthorized student_id from WS attendance alert: $studentId');
+          break;
+        }
         unawaited(
             _fetchChildAttendance(studentId).then((_) => notifyListeners()));
       case 'leave_status_updated':
+        if (!_isAuthorizedChild(studentId)) {
+          debugPrint('[ParentAuth] Rejected unauthorized student_id from WS leave update: $studentId');
+          break;
+        }
         unawaited(_fetchChildLeaves(studentId));
       default:
         unawaited(_refreshInboxAndNotices());
@@ -1602,16 +2406,29 @@ class ParentController extends ChangeNotifier {
                 ? Map<String, dynamic>.from(data['data'] as Map)
                 : Map<String, dynamic>.from(data));
         final targetChildId = (rawPayload['child_id'] ??
+                rawPayload['student_id'] ??
                 data['child_id'] ??
                 data['student_id'] ??
                 _activeChildId)
             .toString();
-        if (targetChildId.isEmpty) return;
-        _transitSimulationTimer?.cancel();
-        _transitSimulationTimer = null;
-        _childTransits[targetChildId] =
-            StudentBusTransit.fromJson(targetChildId, rawPayload);
-        notifyListeners();
+        if (!_isAuthorizedChild(targetChildId)) {
+          debugPrint('[ParentAuth] Rejected unauthorized child_id from WS transit: $targetChildId');
+          break;
+        }
+        final transit = StudentBusTransit.fromJson(targetChildId, rawPayload);
+        _applyLiveTransitUpdate(
+          targetChildId,
+          transit,
+          emitLocalPush: true,
+          addInboxEntry: true,
+          rawPayload: rawPayload,
+        );
+
+      case WsEventType.busLocationUpdate:
+        _handleBusLocationUpdate(data);
+
+      case WsEventType.busLinkStatus:
+        _handleBusLinkStatus(data);
 
       case WsEventType.gateScanAlert:
         final rawPayload = data['data'] is Map
@@ -1695,6 +2512,155 @@ class ParentController extends ChangeNotifier {
     }
   }
 
+  void _handleBusLocationUpdate(Map<String, dynamic> data) {
+    final rawPayload = data['transit'] is Map
+        ? Map<String, dynamic>.from(data['transit'] as Map)
+        : (data['data'] is Map
+            ? Map<String, dynamic>.from(data['data'] as Map)
+            : Map<String, dynamic>.from(data));
+    final targetChildId = (rawPayload['child_id'] ??
+            rawPayload['student_id'] ??
+            data['child_id'] ??
+            data['student_id'] ??
+            _activeChildId)
+        .toString();
+    if (targetChildId.isEmpty) return;
+    if (!_isAuthorizedChild(targetChildId)) {
+      debugPrint('[ParentAuth] Rejected unauthorized child_id from WS location: $targetChildId');
+      return;
+    }
+
+    final previous = _childTransits[targetChildId];
+    final incomingTripId =
+        (rawPayload['trip_id'] ?? data['trip_id'])?.toString();
+    final prevTripId = _lastLocationTripId[targetChildId] ?? previous?.tripId;
+
+    if (incomingTripId != null &&
+        incomingTripId.isNotEmpty &&
+        prevTripId != null &&
+        prevTripId.isNotEmpty &&
+        incomingTripId != prevTripId) {
+      _resetLocationSeqTracking(targetChildId);
+      _reboardResetPending.remove(targetChildId);
+    }
+    if (incomingTripId != null && incomingTripId.isNotEmpty) {
+      _lastLocationTripId[targetChildId] = incomingTripId;
+    }
+
+    final rawRunId =
+        (rawPayload['run_id'] ?? data['run_id'])?.toString().trim();
+    final incomingRunId =
+        (rawRunId != null && rawRunId.isNotEmpty) ? rawRunId : null;
+    final prevRunId = _lastLocationRunId[targetChildId] ?? previous?.runId;
+    if (incomingRunId != null &&
+        prevRunId != null &&
+        prevRunId.isNotEmpty &&
+        incomingRunId != prevRunId) {
+      _lastLocationSeq.remove(targetChildId);
+      _lastLocationWallAt.remove(targetChildId);
+    }
+    if (incomingRunId != null) {
+      _lastLocationRunId[targetChildId] = incomingRunId;
+    }
+
+    final sameRun = incomingRunId == null ||
+        prevRunId == null ||
+        prevRunId.isEmpty ||
+        incomingRunId == prevRunId;
+
+    final rawSeq = rawPayload['seq'] ?? data['seq'];
+    final seq = rawSeq is num
+        ? rawSeq.toInt()
+        : (rawSeq == null ? null : int.tryParse('$rawSeq'));
+    if (seq != null) {
+      final prevSeq = _lastLocationSeq[targetChildId];
+      if (sameRun && prevSeq != null && seq <= prevSeq) {
+        if (kDebugMode) {
+          debugPrint(
+            '[ParentWS] Ignored stale/duplicate bus_location_update '
+            'trip=${incomingTripId ?? prevTripId ?? ''} run=${incomingRunId ?? prevRunId ?? ''} seq=$seq <= $prevSeq',
+          );
+        }
+        return;
+      }
+      _lastLocationSeq[targetChildId] = seq;
+    }
+
+    // Ignore trailing location frames if arrival was already confirmed for the same trip.
+    if (previous != null &&
+        previous.isConfirmedArrival &&
+        (incomingTripId == null ||
+            incomingTripId.isEmpty ||
+            previous.tripId == null ||
+            incomingTripId == previous.tripId)) {
+      return;
+    }
+
+    final nowLocal = _clock();
+    final nowUtc = nowLocal.toUtc();
+    final srvTxRaw =
+        rawPayload['server_received_at'] ?? rawPayload['recorded_at_utc'];
+    final srvTx = srvTxRaw != null
+        ? DateTime.tryParse(srvTxRaw.toString())?.toUtc()
+        : null;
+    final lagMs = srvTx != null ? nowUtc.difference(srvTx).inMilliseconds : -1;
+    if (kDebugMode) {
+      debugPrint(
+        '[HOP:PARENT_RECV] trip=${incomingTripId ?? prevTripId ?? ''} seq=$seq lag_ms=$lagMs',
+      );
+    }
+
+    final prevWall = _lastLocationWallAt[targetChildId];
+    _lastLocationWallAt[targetChildId] = nowLocal;
+    final rawIntervalMs =
+        prevWall != null ? nowLocal.difference(prevWall).inMilliseconds : 2000;
+    final clampedIntervalMs = rawIntervalMs.clamp(900, 3000);
+
+    _busOnlineState[targetChildId] = true;
+    _busLastSeenState[targetChildId] = nowLocal;
+
+    final parsed = StudentBusTransit.fromJson(targetChildId, rawPayload);
+    final enriched = parsed.copyWith(
+      isOnBus: true,
+      lastSeq: seq ?? parsed.lastSeq,
+      lastFixReceivedAt: nowLocal,
+      updateIntervalMs: clampedIntervalMs,
+      busOnline: true,
+      busLastSeenAt: nowLocal,
+    );
+
+    _applyLiveTransitUpdate(
+      targetChildId,
+      enriched,
+      emitLocalPush: false,
+      addInboxEntry: false,
+      rawPayload: rawPayload,
+    );
+  }
+
+  void _handleBusLinkStatus(Map<String, dynamic> data) {
+    final targetChildId =
+        (data['child_id'] ?? data['student_id'] ?? _activeChildId).toString();
+    if (targetChildId.isEmpty) return;
+
+    final online = data['online'] == true;
+    final lastSeen =
+        StudentBusTransit.parseServerDateTime(data['last_seen_at']) ?? _clock();
+
+    _busOnlineState[targetChildId] = online;
+    _busLastSeenState[targetChildId] = lastSeen;
+
+    final current = _childTransits[targetChildId];
+    if (current == null) return;
+    _childTransits[targetChildId] = current.copyWith(
+      busOnline: online,
+      busLastSeenAt: lastSeen,
+    );
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
   Future<bool> cancelLeaveRequest(String leaveId) async {
     final childId = _activeChildId;
     try {
@@ -1719,17 +2685,65 @@ class ParentController extends ChangeNotifier {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.inactive) {
+      // Hide parent/child PII from the Android recents preview while backgrounded.
+      ScreenProtectionService.acquireBackground();
+      // Pause polling while backgrounded to save battery.
+      _liveTransitPollTimer?.cancel();
+      _liveTransitPollTimer = null;
+      _transitSimulationTimer?.cancel();
+      _transitSimulationTimer = null;
+    } else if (state == AppLifecycleState.resumed) {
+      ScreenProtectionService.releaseBackground();
+      // Resume polling only if a child is on a live trip.
+      final active = activeChildTransit;
+      if (active != null && active.isOnBus && !active.isReached) {
+        _syncLiveTransitPolling();
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    ScreenProtectionService.releaseBackground();
+    WidgetsBinding.instance.removeObserver(this);
+    _disposed = true;
     _wsSubscription?.cancel();
+    activeEtaCard.dispose();
+    _wsConnSubscription?.cancel();
     _fcmSubscription?.cancel();
     _transitSimulationTimer?.cancel();
+    _liveTransitPollTimer?.cancel();
+    for (final t in _reachedAutoExitTimers.values) {
+      t.cancel();
+    }
+    _reachedAutoExitTimers.clear();
+    _unconfirmedOffBusCounts.clear();
+    _lastLivePositionFixAt.clear();
+    _lastLocationTripId.clear();
+    _lastLocationRunId.clear();
+    _lastLocationSeq.clear();
+    _lastLocationWallAt.clear();
+    _reboardResetPending.clear();
+    _busOnlineState.clear();
+    _busLastSeenState.clear();
     super.dispose();
   }
 
   void switchChild(String childId) {
-    if (_activeChildId == childId) return;
+    final changed = _activeChildId != childId;
     _activeChildId = childId;
-    notifyListeners();
+    if (changed) {
+      notifyListeners();
+    }
+    if (_hasServerChildren || !childId.startsWith('child_')) {
+      unawaited(fetchChildTransit(childId, notifyAlert: false));
+      unawaited(_fetchChildAttendance(childId));
+      unawaited(_fetchChildLeaves(childId));
+    }
   }
 
   /// Explicit user-initiated logout only:
@@ -1737,80 +2751,20 @@ class ParentController extends ChangeNotifier {
   /// 2. `POST /api/v1/parent/auth/logout` with `{fcm_token, device_id}` (best effort)
   /// 3. `await FirebaseAuth.instance.signOut()` and wipe local session state.
   static Future<void> logout(BuildContext context) async {
-    final dio = ApiClient().dio;
-    final prefs = await SharedPreferences.getInstance();
+    // Fire-and-forget ALL heavy work (server calls + full wipe) so logout
+    // returns to the login screen immediately.
+    unawaited(_logoutServerSide());
+    unawaited(ForceLogoutService().wipeLocalState());
 
-    String deviceId = '';
+    // Clear the local login flag synchronously-ish so the gate doesn't
+    // re-authenticate on the next frame.
     try {
-      final snapshot = await HardwareService.getDeviceSnapshot()
-          .timeout(const Duration(seconds: 3));
-      if (snapshot.deviceId.isNotEmpty && snapshot.deviceId != 'error') {
-        deviceId = snapshot.deviceId;
-      }
-    } catch (_) {}
-
-    String fcmToken = prefs.getString('fcm_token') ?? '';
-    if (fcmToken.isEmpty) {
-      try {
-        fcmToken = await FirebaseMessaging.instance
-                .getToken()
-                .timeout(const Duration(seconds: 2)) ??
-            '';
-      } catch (_) {}
-    }
-
-    if (deviceId.isNotEmpty) {
-      try {
-        await dio
-            .delete(
-              '/api/v1/parent/device/enrollment/$deviceId',
-              options: Options(extra: {'retry_count': 2}),
-            )
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {}
-    }
-
-    try {
-      await dio
-          .post(
-            '/api/v1/parent/auth/logout',
-            data: {
-              'fcm_token': fcmToken,
-              'device_id': deviceId,
-            },
-            options: Options(extra: {'retry_count': 2}),
-          )
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {}
-
-    try {
-      WebSocketService().disconnect();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('is_logged_in');
     } catch (_) {}
     try {
-      await FirebaseAuth.instance.signOut();
+      await ParentSecureStorage.clearSessionToken();
     } catch (_) {}
-    try {
-      FacultyService.clear();
-    } catch (_) {}
-    try {
-      await PersistenceService.clearBackendToken();
-    } catch (_) {}
-    try {
-      await PersistenceService().clearAllData();
-    } catch (_) {}
-    try {
-      await KeyEnrollmentService.clearLocalState();
-    } catch (_) {}
-
-    await ParentSecureStorage.clearAll();
-    for (final key in const [
-      ...ParentSecureStorage.legacyGuardianPrefKeys,
-      'parent_read_chats_v1',
-      'fcm_token',
-      'is_logged_in',
-    ]) {
-      await prefs.remove(key);
-    }
 
     if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
@@ -1819,12 +2773,211 @@ class ParentController extends ChangeNotifier {
     );
   }
 
+  static Future<void> _logoutServerSide() async {
+    try {
+      await EtaNotificationBridge.instance.stop();
+    } catch (_) {}
+    try {
+      final dio = ApiClient().dio;
+      final prefs = await SharedPreferences.getInstance();
+
+      String deviceId = '';
+      try {
+        final snapshot = await HardwareService.getDeviceSnapshot()
+            .timeout(const Duration(seconds: 2));
+        if (snapshot.deviceId.isNotEmpty && snapshot.deviceId != 'error') {
+          deviceId = snapshot.deviceId;
+        }
+      } catch (_) {}
+
+      String fcmToken = prefs.getString('fcm_token') ?? '';
+      if (fcmToken.isEmpty) {
+        try {
+          fcmToken = await FirebaseMessaging.instance
+                  .getToken()
+                  .timeout(const Duration(seconds: 2)) ??
+              '';
+        } catch (_) {}
+      }
+
+      if (deviceId.isNotEmpty) {
+        try {
+          await dio
+              .delete(
+                '/api/v1/parent/device/enrollment/$deviceId',
+                options: Options(extra: {'retry_count': 1}),
+              )
+              .timeout(const Duration(seconds: 3));
+        } catch (_) {}
+      }
+
+      final authSessionId = await ParentSecureStorage.getAuthSessionId();
+      try {
+        await dio
+            .post(
+              '/api/v1/parent/auth/logout',
+              data: {
+                'fcm_token': fcmToken,
+                'device_id': deviceId,
+                if (authSessionId != null && authSessionId.isNotEmpty)
+                  'session_id': authSessionId,
+              },
+              options: Options(extra: {'retry_count': 1}),
+            )
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+
+      try {
+        WebSocketService().disconnect();
+      } catch (_) {}
+      try {
+        await FirebaseAuth.instance.signOut();
+      } catch (_) {}
+    } catch (_) {}
+  }
+
   Future<void> refreshData() async {
-    _isLoading = true;
-    notifyListeners();
+    // Silent background refresh when cached data is already on screen — no
+    // spinner / blank screen on app open or tab switch. First-ever load (no
+    // cached children) still shows the loading state until data arrives.
+    final silent = _childrenLoaded || _hasServerChildren;
+    if (!silent) {
+      _isLoading = true;
+      notifyListeners();
+    }
     await fetchProfileFromServer();
-    _isLoading = false;
-    notifyListeners();
+    if (!silent) {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Fetches date-wise trip history for a child. Stores results in
+  /// [_tripHistory] keyed by childId. Returns empty list if the backend
+  /// endpoint is unavailable (404/timeout) — never fabricates data.
+  final Map<String, List<Map<String, dynamic>>> _tripHistory = {};
+  List<Map<String, dynamic>> tripHistoryFor(String childId) =>
+      List.unmodifiable(_tripHistory[childId] ?? const []);
+
+  Future<void> fetchTripHistory(String childId,
+      {required DateTime from, required DateTime to}) async {
+    try {
+      final dio = ApiClient().dio;
+      final res = await dio.get(
+        '/api/v1/parent/students/$childId/trips',
+        queryParameters: {
+          'from': from.toUtc().toIso8601String(),
+          'to': to.toUtc().toIso8601String(),
+        },
+      );
+      if (res.statusCode == 200 && res.data is Map) {
+        final raw = res.data['data'] is List
+            ? res.data['data']
+            : (res.data['trips'] ?? res.data['items']);
+        if (raw is List) {
+          _tripHistory[childId] = raw
+              .whereType<Map>()
+              .map((e) => Map<String, dynamic>.from(e))
+              .toList();
+          notifyListeners();
+          return;
+        }
+      }
+      _tripHistory[childId] = [];
+      notifyListeners();
+    } catch (e) {
+      debugPrint('[ParentSync] trip history fetch skipped for $childId: $e');
+    }
+  }
+
+  /// Creates a secure, expiring share link for a trip. Returns the URL on
+  /// success, or null if the backend endpoint is unavailable. Never fabricates
+  /// a URL.
+  Future<String?> createTripShareLink(String tripId) async {
+    try {
+      final dio = ApiClient().dio;
+      final res = await dio.post('/api/v1/parent/trips/$tripId/share');
+      if (res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300) {
+        final data = res.data is Map ? res.data : {};
+        final url = (data['url'] ?? data['share_url'] ?? data['link'])?.toString();
+        return (url != null && url.isNotEmpty) ? url : null;
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ParentSync] trip share link creation skipped: $e');
+      return null;
+    }
+  }
+
+  /// Revokes a previously created share link.
+  Future<void> revokeTripShareLink(String tripId) async {
+    try {
+      final dio = ApiClient().dio;
+      await dio.delete('/api/v1/parent/trips/$tripId/share');
+    } catch (e) {
+      debugPrint('[ParentSync] trip share revoke skipped: $e');
+    }
+  }
+
+  /// Fetches an authorized trip report (PDF bytes). Returns bytes on success,
+  /// or null if the backend endpoint is unavailable.
+  Future<List<int>?> fetchTripReport(String tripId) async {
+    try {
+      final dio = ApiClient().dio;
+      final res = await dio.get(
+        '/api/v1/parent/trips/$tripId/report',
+        options: Options(responseType: ResponseType.bytes),
+      );
+      if (res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300 &&
+          res.data is List<int>) {
+        return res.data as List<int>;
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ParentSync] trip report fetch skipped: $tripId: $e');
+      return null;
+    }
+  }
+
+  /// Submits a transport issue report. Returns a reference number on success,
+  /// or null if the backend endpoint is unavailable. Never fabricates a
+  /// reference number.
+  Future<String?> submitReportIssue({
+    required String tripId,
+    required String category,
+    required String description,
+  }) async {
+    try {
+      final dio = ApiClient().dio;
+      final res = await dio.post(
+        '/api/v1/parent/support/tickets',
+        data: {
+          'type': 'transport_issue',
+          'trip_id': tripId,
+          'category': category,
+          'description': description,
+        },
+      );
+      if (res.statusCode != null &&
+          res.statusCode! >= 200 &&
+          res.statusCode! < 300) {
+        final data = res.data is Map ? res.data : {};
+        final ref = (data['reference_number'] ??
+                data['reference'] ??
+                data['id'] ??
+                data['ticket_id'])
+            ?.toString();
+        return (ref != null && ref.isNotEmpty) ? ref : 'submitted';
+      }
+      return null;
+    } catch (e) {
+      debugPrint('[ParentSync] report issue submission skipped: $e');
+      return null;
+    }
   }
 
   void submitLeaveRequest({
@@ -1872,755 +3025,4 @@ class ParentController extends ChangeNotifier {
     }());
   }
 
-  void _initMockData() {
-    // 1. Linked Children (School Configuration)
-    _children.addAll([
-      const ChildProfile(
-        id: 'child_1',
-        name: 'Aarav Boora',
-        rollNumber: '14',
-        program: 'Class 10',
-        semester: 'Section A',
-        avatarUrl: 'preset:aarav',
-        bloodGroup: 'O+ve',
-        mentorName: 'Mrs. Sunita Sharma (Class Teacher)',
-        mentorPhone: '+91 98450 12345',
-        overallAttendance: 94.6,
-        academicYear: '2026 - 2027',
-      ),
-      const ChildProfile(
-        id: 'child_2',
-        name: 'Ananya Boora',
-        rollNumber: '22',
-        program: 'Class 7',
-        semester: 'Section B',
-        avatarUrl: 'preset:ananya',
-        bloodGroup: 'B+ve',
-        mentorName: 'Mrs. Kavita Reddy (Class Teacher)',
-        mentorPhone: '+91 98450 67890',
-        overallAttendance: 91.2,
-        academicYear: '2026 - 2027',
-      ),
-      const ChildProfile(
-        id: 'child_3',
-        name: 'Rohan Boora',
-        rollNumber: '08',
-        program: 'Class 4',
-        semester: 'Section C',
-        avatarUrl: 'preset:tech_boy',
-        bloodGroup: 'A+ve',
-        mentorName: 'Mrs. Meera Roy (Class Teacher)',
-        mentorPhone: '+91 98450 44556',
-        overallAttendance: 96.4,
-        academicYear: '2026 - 2027',
-      ),
-    ]);
-
-    // 2. Child 1 Classes Today (Class 10 School Routine)
-    _childTodayClasses['child_1'] = [
-      const PeriodAttendance(
-        periodNumber: 'Period 1',
-        subjectName: 'Mathematics',
-        subjectCode: 'MTH-10',
-        startTime: '09:00 AM',
-        endTime: '09:45 AM',
-        room: 'Class 10-A',
-        facultyName: 'Mrs. Sunita Sharma',
-        status: PeriodStatus.present,
-        timeMarked: '09:02 AM via RFID Gate',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 2',
-        subjectName: 'English Language & Literature',
-        subjectCode: 'ENG-10',
-        startTime: '09:50 AM',
-        endTime: '10:35 AM',
-        room: 'Class 10-A',
-        facultyName: 'Mrs. Ananya Gupta',
-        status: PeriodStatus.present,
-        timeMarked: '09:52 AM via Smart Register',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 3',
-        subjectName: 'Science (Physics & Chemistry)',
-        subjectCode: 'SCI-10',
-        startTime: '10:50 AM',
-        endTime: '11:35 AM',
-        room: 'Science Lab 2',
-        facultyName: 'Mr. R. K. Verma',
-        status: PeriodStatus.present,
-        timeMarked: '10:53 AM via Bluetooth BLE',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 4',
-        subjectName: 'Social Science (History & Civics)',
-        subjectCode: 'SST-10',
-        startTime: '11:40 AM',
-        endTime: '12:25 PM',
-        room: 'Class 10-A',
-        facultyName: 'Mrs. Kavita Reddy',
-        status: PeriodStatus.upcoming,
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 5',
-        subjectName: 'Hindi / Regional Language',
-        subjectCode: 'HIN-10',
-        startTime: '01:10 PM',
-        endTime: '01:50 PM',
-        room: 'Class 10-A',
-        facultyName: 'Mr. Arvind Joshi',
-        status: PeriodStatus.upcoming,
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 6',
-        subjectName: 'Computer Science & AI Coding',
-        subjectCode: 'CS-10',
-        startTime: '01:55 PM',
-        endTime: '02:40 PM',
-        room: 'Computer Lab 1',
-        facultyName: 'Ms. Priya Nair',
-        status: PeriodStatus.upcoming,
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 7',
-        subjectName: 'Physical Education & Games',
-        subjectCode: 'PET-10',
-        startTime: '02:45 PM',
-        endTime: '03:30 PM',
-        room: 'School Playground',
-        facultyName: 'Coach Vikram Singh',
-        status: PeriodStatus.upcoming,
-      ),
-    ];
-
-    // Child 2 Classes Today (Class 7 School Routine)
-    _childTodayClasses['child_2'] = [
-      const PeriodAttendance(
-        periodNumber: 'Period 1',
-        subjectName: 'General Science',
-        subjectCode: 'SCI-07',
-        startTime: '09:00 AM',
-        endTime: '09:45 AM',
-        room: 'Class 7-B',
-        facultyName: 'Mrs. Kavita Reddy',
-        status: PeriodStatus.present,
-        timeMarked: '09:02 AM',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 2',
-        subjectName: 'Mathematics',
-        subjectCode: 'MTH-07',
-        startTime: '09:50 AM',
-        endTime: '10:35 AM',
-        room: 'Class 7-B',
-        facultyName: 'Mr. P. N. Rao',
-        status: PeriodStatus.absent,
-        timeMarked: 'Late Arrival Recorded',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 3',
-        subjectName: 'Social Studies',
-        subjectCode: 'SST-07',
-        startTime: '10:50 AM',
-        endTime: '11:35 AM',
-        room: 'Class 7-B',
-        facultyName: 'Mrs. Sunita Sharma',
-        status: PeriodStatus.present,
-        timeMarked: '10:52 AM',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 4',
-        subjectName: 'English Grammar',
-        subjectCode: 'ENG-07',
-        startTime: '11:40 AM',
-        endTime: '12:25 PM',
-        room: 'Class 7-B',
-        facultyName: 'Ms. Priya Nair',
-        status: PeriodStatus.upcoming,
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 5',
-        subjectName: 'Art & Craft',
-        subjectCode: 'ART-07',
-        startTime: '01:10 PM',
-        endTime: '01:50 PM',
-        room: 'Art Studio',
-        facultyName: 'Mrs. Meera Roy',
-        status: PeriodStatus.upcoming,
-      ),
-    ];
-
-    // Child 3 Classes Today (Class 4 School Routine)
-    _childTodayClasses['child_3'] = [
-      const PeriodAttendance(
-        periodNumber: 'Period 1',
-        subjectName: 'Mathematics',
-        subjectCode: 'MTH-04',
-        startTime: '09:00 AM',
-        endTime: '09:45 AM',
-        room: 'Class 4-C',
-        facultyName: 'Mrs. Meera Roy',
-        status: PeriodStatus.present,
-        timeMarked: '09:01 AM via RFID Gate',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 2',
-        subjectName: 'English Reading',
-        subjectCode: 'ENG-04',
-        startTime: '09:50 AM',
-        endTime: '10:35 AM',
-        room: 'Class 4-C',
-        facultyName: 'Ms. Priya Nair',
-        status: PeriodStatus.present,
-        timeMarked: '09:52 AM',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 3',
-        subjectName: 'Environmental Science',
-        subjectCode: 'EVS-04',
-        startTime: '10:50 AM',
-        endTime: '11:35 AM',
-        room: 'Class 4-C',
-        facultyName: 'Mrs. Meera Roy',
-        status: PeriodStatus.present,
-        timeMarked: '10:51 AM',
-      ),
-      const PeriodAttendance(
-        periodNumber: 'Period 4',
-        subjectName: 'Drawing & Games',
-        subjectCode: 'ART-04',
-        startTime: '11:40 AM',
-        endTime: '12:25 PM',
-        room: 'Activity Room',
-        facultyName: 'Mr. Arvind Joshi',
-        status: PeriodStatus.upcoming,
-      ),
-    ];
-
-    // 3. Child 1 School Subjects
-    _childSubjects['child_1'] = [
-      const SubjectAttendance(
-        subjectName: 'Mathematics',
-        code: 'MTH-10',
-        facultyName: 'Mrs. Sunita Sharma',
-        attendedClasses: 45,
-        totalClasses: 48,
-      ),
-      const SubjectAttendance(
-        subjectName: 'Science (Physics, Chem, Bio)',
-        code: 'SCI-10',
-        facultyName: 'Mr. R. K. Verma',
-        attendedClasses: 44,
-        totalClasses: 46,
-      ),
-      const SubjectAttendance(
-        subjectName: 'English Language & Literature',
-        code: 'ENG-10',
-        facultyName: 'Mrs. Ananya Gupta',
-        attendedClasses: 42,
-        totalClasses: 44,
-      ),
-      const SubjectAttendance(
-        subjectName: 'Social Science (History, Geo, Civics)',
-        code: 'SST-10',
-        facultyName: 'Mrs. Kavita Reddy',
-        attendedClasses: 39,
-        totalClasses: 42,
-      ),
-      const SubjectAttendance(
-        subjectName: 'Hindi / Regional Language',
-        code: 'HIN-10',
-        facultyName: 'Mr. Arvind Joshi',
-        attendedClasses: 40,
-        totalClasses: 42,
-      ),
-      const SubjectAttendance(
-        subjectName: 'Computer Science & AI Coding',
-        code: 'CS-10',
-        facultyName: 'Ms. Priya Nair',
-        attendedClasses: 30,
-        totalClasses: 32,
-      ),
-    ];
-
-    // Child 2 School Subjects
-    _childSubjects['child_2'] = [
-      const SubjectAttendance(
-        subjectName: 'Mathematics',
-        code: 'MTH-07',
-        facultyName: 'Mr. P. N. Rao',
-        attendedClasses: 40,
-        totalClasses: 44,
-      ),
-      const SubjectAttendance(
-        subjectName: 'General Science',
-        code: 'SCI-07',
-        facultyName: 'Mrs. Kavita Reddy',
-        attendedClasses: 42,
-        totalClasses: 44,
-      ),
-      const SubjectAttendance(
-        subjectName: 'English Grammar',
-        code: 'ENG-07',
-        facultyName: 'Ms. Priya Nair',
-        attendedClasses: 38,
-        totalClasses: 40,
-      ),
-      const SubjectAttendance(
-        subjectName: 'Social Studies',
-        code: 'SST-07',
-        facultyName: 'Mrs. Sunita Sharma',
-        attendedClasses: 36,
-        totalClasses: 40,
-      ),
-      const SubjectAttendance(
-        subjectName: 'Hindi Language',
-        code: 'HIN-07',
-        facultyName: 'Mr. Arvind Joshi',
-        attendedClasses: 39,
-        totalClasses: 42,
-      ),
-    ];
-
-    // Child 3 School Subjects
-    _childSubjects['child_3'] = [
-      const SubjectAttendance(
-        subjectName: 'Mathematics',
-        code: 'MTH-04',
-        facultyName: 'Mrs. Meera Roy',
-        attendedClasses: 44,
-        totalClasses: 45,
-      ),
-      const SubjectAttendance(
-        subjectName: 'English Reading & Writing',
-        code: 'ENG-04',
-        facultyName: 'Ms. Priya Nair',
-        attendedClasses: 41,
-        totalClasses: 42,
-      ),
-      const SubjectAttendance(
-        subjectName: 'Environmental Science',
-        code: 'EVS-04',
-        facultyName: 'Mrs. Meera Roy',
-        attendedClasses: 38,
-        totalClasses: 40,
-      ),
-      const SubjectAttendance(
-        subjectName: 'Hindi Phonics',
-        code: 'HIN-04',
-        facultyName: 'Mr. Arvind Joshi',
-        attendedClasses: 35,
-        totalClasses: 38,
-      ),
-    ];
-
-    // 4. Leave applications
-    _leaveRequests.addAll([
-      LeaveRequest(
-        id: 'leave_101',
-        childId: 'child_1',
-        leaveType: 'Medical Leave (Viral Fever)',
-        startDate: DateTime.now().subtract(const Duration(days: 8)),
-        endDate: DateTime.now().subtract(const Duration(days: 6)),
-        reason: 'Severe fever and cough. Medical certificate submitted to HOD.',
-        status: LeaveStatus.approved,
-        appliedAt: DateTime.now().subtract(const Duration(days: 9)),
-        approvedBy: 'Dr. Rajeshwari Raman (Class Advisor)',
-        reviewRemarks:
-            'Approved upon doctor certificate verification. Attendance excused.',
-      ),
-      LeaveRequest(
-        id: 'leave_102',
-        childId: 'child_1',
-        leaveType: 'Academic Workshop / Hackathon',
-        startDate: DateTime.now().subtract(const Duration(days: 2)),
-        endDate: DateTime.now().subtract(const Duration(days: 2)),
-        reason: 'Representing university in inter-collegiate AI Hackathon.',
-        status: LeaveStatus.approved,
-        appliedAt: DateTime.now().subtract(const Duration(days: 3)),
-        approvedBy: 'HOD Computer Science',
-        reviewRemarks: 'On-Duty attendance credit granted.',
-      ),
-      LeaveRequest(
-        id: 'leave_201',
-        childId: 'child_2',
-        leaveType: 'Family Function Leave',
-        startDate: DateTime.now().add(const Duration(days: 4)),
-        endDate: DateTime.now().add(const Duration(days: 6)),
-        reason: 'Attending elder sister wedding ceremony out of town.',
-        status: LeaveStatus.pending,
-        appliedAt: DateTime.now().subtract(const Duration(hours: 4)),
-        reviewRemarks: 'Forwarded to HOD for final sign-off.',
-      ),
-    ]);
-
-    // 5. Notices
-    _notices.addAll([
-      CampusNotice(
-        id: 'notice_1',
-        title: 'Half-Yearly Examination Schedule Announced (Class 1 to 10)',
-        summary:
-            'Half-yearly exams commence Dec 08. Minimum 75% attendance mandatory for admit cards.',
-        fullContent:
-            'The Examination Directorate has released the official routine for the Half-Yearly Examinations. Admit cards will be handed over by respective Class Teachers next week. Students must be present in proper school uniform.',
-        publishedDate: DateTime.now().subtract(const Duration(hours: 4)),
-        category: NoticeCategory.exam,
-        isUrgent: true,
-        publishedBy: 'Office of the Principal & Exam Cell',
-      ),
-      CampusNotice(
-        id: 'notice_2',
-        title: 'Term-1 Parent-Teacher Meeting (PTM)',
-        summary:
-            'Scheduled for Saturday, Nov 29 from 9:00 AM to 1:00 PM in respective classrooms.',
-        fullContent:
-            'All parents are warmly invited to attend the Term-1 PTM to discuss their ward\'s academic progress, class performance, and homework submissions with the Class Teacher and Subject Teachers.',
-        publishedDate: DateTime.now().subtract(const Duration(days: 1)),
-        category: NoticeCategory.event,
-        publishedBy: 'School Administration',
-      ),
-      CampusNotice(
-        id: 'notice_3',
-        title: 'Annual Sports Day & Winter Uniform Notification',
-        summary:
-            'Switch to winter uniform from Dec 01. Sports Day house trials start next week.',
-        fullContent:
-            'Starting Monday, Dec 01, all students are required to wear the official navy blue school blazer. Inter-house sports selection trials for track events and football will take place during zero periods.',
-        publishedDate: DateTime.now().subtract(const Duration(days: 2)),
-        category: NoticeCategory.academic,
-        publishedBy: 'Physical Education Department',
-      ),
-      CampusNotice(
-        id: 'notice_4',
-        title: 'Upcoming Festival Holiday Declaration',
-        summary:
-            'School and administrative offices will remain closed on Friday.',
-        fullContent:
-            'The school will remain closed for all students and staff this Friday on account of the festive holiday. Regular morning classes will resume on Monday at 8:00 AM sharp.',
-        publishedDate: DateTime.now().subtract(const Duration(days: 4)),
-        category: NoticeCategory.holiday,
-        publishedBy: 'Principal\'s Office',
-      ),
-    ]);
-
-    // 6. Faculty Mentors
-    _mentors.addAll([
-      const FacultyMentor(
-        id: 'fac_1',
-        name: 'Dr. Rajeshwari Raman',
-        designation: 'Professor & Class Advisor (CSE VI Sem)',
-        department: 'Computer Science & Engineering',
-        email: 'rajeshwari.r@intelliattend.edu',
-        phone: '+91 98450 12345',
-        officeRoom: 'Tech Block 3, Room 314',
-        availableHours: 'Mon - Fri (03:30 PM - 05:00 PM)',
-      ),
-      const FacultyMentor(
-        id: 'fac_2',
-        name: 'Prof. Ananth Kumar',
-        designation: 'Associate Professor & First-Year Mentor',
-        department: 'Electronics & Communication',
-        email: 'ananth.k@intelliattend.edu',
-        phone: '+91 98450 67890',
-        officeRoom: 'Admin Annex, Cabin 108',
-        availableHours: 'Tue & Thu (02:00 PM - 04:00 PM)',
-      ),
-      const FacultyMentor(
-        id: 'fac_3',
-        name: 'Dr. K. Srinivas',
-        designation: 'Head of Department (Mathematics)',
-        department: 'Applied Sciences',
-        email: 'srinivas.k@intelliattend.edu',
-        phone: '+91 98450 99887',
-        officeRoom: 'Sciences Block, Room 201',
-        availableHours: 'Wed (11:00 AM - 01:00 PM)',
-      ),
-    ]);
-
-    // 7. Student Bus Transit Profiles
-    final isMorning = DateTime.now().hour < 12;
-    _childTransits['child_1'] = StudentBusTransit(
-      childId: 'child_1',
-      isOnBus:
-          false, // Inactive by default: Gray & non-clickable until student enters bus and taps RFID
-      busNumber: 'Bus #14',
-      vehiclePlate: 'KA-04-E-2048',
-      routeName: isMorning
-          ? 'Route 14B • Morning School Express'
-          : 'Route 14B • Evening Home Express',
-      driverName: 'Ramesh Sharma',
-      driverPhone: '+91 98450 77665',
-      driverRating: '4.9',
-      driverExperience: '8 Yrs Exp',
-      rfidCardNumber: 'RFID-88391-A',
-      boardedAt: DateTime.now().subtract(const Duration(minutes: 6)),
-      pickupLocation: isMorning
-          ? 'Green Valley Sector 4 Stop'
-          : 'Campus Main North Tech Gate',
-      destinationCampus: isMorning
-          ? 'Campus Main North Tech Gate'
-          : 'Green Valley Residence (Home)',
-      destinationType: isMorning
-          ? TransitDestinationType.school
-          : TransitDestinationType.home,
-      estimatedMinutes: 14,
-      remainingKm: 4.8,
-      currentSpeed: 38.0,
-      progressFraction: 0.15,
-      stage: TransitStage.inTransit,
-      stops: const [
-        StudentTransitStop(
-          stopId: 'stop_1',
-          name: 'Green Valley Sec 4 (Pickup)',
-          scheduledTime: '08:12 AM',
-          isCompleted: true,
-          progressFraction: 0.05,
-        ),
-        StudentTransitStop(
-          stopId: 'stop_2',
-          name: 'HSR 5th Main Junction',
-          scheduledTime: '08:18 AM',
-          isCompleted: false,
-          isNext: true,
-          progressFraction: 0.28,
-        ),
-        StudentTransitStop(
-          stopId: 'stop_3',
-          name: 'Silk Board Tech Flyover',
-          scheduledTime: '08:25 AM',
-          isCompleted: false,
-          progressFraction: 0.52,
-        ),
-        StudentTransitStop(
-          stopId: 'stop_4',
-          name: 'Electronic City Tollway',
-          scheduledTime: '08:32 AM',
-          isCompleted: false,
-          progressFraction: 0.75,
-        ),
-        StudentTransitStop(
-          stopId: 'stop_5',
-          name: 'Campus Main North Gate',
-          scheduledTime: '08:40 AM',
-          isCompleted: false,
-          progressFraction: 0.98,
-        ),
-      ],
-    );
-
-    _childTransits['child_2'] = StudentBusTransit(
-      childId: 'child_2',
-      isOnBus: false, // In normal time, stays as Enrolled Student Card!
-      busNumber: 'Bus #08',
-      vehiclePlate: 'KA-04-F-1102',
-      routeName: 'Route 08A • North Campus Shuttler',
-      driverName: 'Manjunath Gowda',
-      driverPhone: '+91 98450 33211',
-      driverRating: '4.8',
-      driverExperience: '6 Yrs Exp',
-      rfidCardNumber: 'RFID-99412-B',
-      boardedAt: DateTime.now().subtract(const Duration(minutes: 4)),
-      pickupLocation: 'Koramangala 4th Block Stop',
-      destinationCampus: 'Campus Science Block Gate',
-      estimatedMinutes: 18,
-      remainingKm: 6.2,
-      currentSpeed: 34.0,
-      progressFraction: 0.12,
-      stage: TransitStage.inTransit,
-      stops: const [
-        StudentTransitStop(
-          stopId: 'stop_c2_1',
-          name: 'Koramangala 4th Block (Pickup)',
-          scheduledTime: '08:10 AM',
-          isCompleted: true,
-          progressFraction: 0.05,
-        ),
-        StudentTransitStop(
-          stopId: 'stop_c2_2',
-          name: 'Sony World Junction',
-          scheduledTime: '08:16 AM',
-          isCompleted: false,
-          isNext: true,
-          progressFraction: 0.35,
-        ),
-        StudentTransitStop(
-          stopId: 'stop_c2_3',
-          name: 'Indiranagar 100ft Rd',
-          scheduledTime: '08:25 AM',
-          isCompleted: false,
-          progressFraction: 0.65,
-        ),
-        StudentTransitStop(
-          stopId: 'stop_c2_4',
-          name: 'Campus Science Block Gate',
-          scheduledTime: '08:35 AM',
-          isCompleted: false,
-          progressFraction: 0.98,
-        ),
-      ],
-    );
-
-    _childTransits['child_3'] = StudentBusTransit(
-      childId: 'child_3',
-      isOnBus: false,
-      busNumber: 'Bus #08',
-      vehiclePlate: 'KA-04-F-1102',
-      routeName: 'Route 08A • Junior Wing Express',
-      driverName: 'Manjunath Gowda',
-      driverPhone: '+91 98450 33211',
-      driverRating: '4.8',
-      driverExperience: '6 Yrs Exp',
-      rfidCardNumber: 'RFID-77204-C',
-      boardedAt: DateTime.now().subtract(const Duration(minutes: 4)),
-      pickupLocation: 'Koramangala 4th Block Stop',
-      destinationCampus: 'Junior Wing Gate 2',
-      estimatedMinutes: 16,
-      remainingKm: 5.1,
-      currentSpeed: 32.0,
-      progressFraction: 0.14,
-      stage: TransitStage.inTransit,
-      stops: const [
-        StudentTransitStop(
-          stopId: 'stop_c3_1',
-          name: 'Koramangala 4th Block (Pickup)',
-          scheduledTime: '08:15 AM',
-          isCompleted: true,
-          progressFraction: 0.1,
-        ),
-        StudentTransitStop(
-          stopId: 'stop_c3_2',
-          name: 'Junior Wing Gate 2',
-          scheduledTime: '08:35 AM',
-          isCompleted: false,
-          isNext: true,
-          progressFraction: 0.95,
-        ),
-      ],
-    );
-
-    // 8. Notifications from Faculty & Campus Authorities
-    _notifications.addAll([
-      ParentNotificationMessage(
-        id: 'notif_1',
-        title: 'DAA Lab Performance & Practical Review',
-        message:
-            'Aarav has been demonstrating commendable consistency in Design & Analysis of Algorithms lab sessions. His aggregate attendance is strong at 84.6%. Please ensure he prepares for the upcoming complex algorithms evaluation next Tuesday.',
-        senderName: 'Dr. Rajeshwari Raman',
-        senderRole: 'Class Advisor & Mentor (CSE VI Sem)',
-        senderDepartment: 'Computer Science & Engineering',
-        senderPhone: '+91 98450 12345',
-        senderEmail: 'rajeshwari.r@intelliattend.edu',
-        senderType: NotificationSenderType.faculty,
-        childId: 'child_1',
-        childName: 'Aarav Boora',
-        timestamp: DateTime.now().subtract(const Duration(minutes: 25)),
-        priority: NotificationPriority.info,
-        actionLabel: 'Call Mentor',
-        actionRoute: 'call_mentor',
-        isRead: false,
-      ),
-      ParentNotificationMessage(
-        id: 'notif_2',
-        title: 'Attendance Alert: Basic Electrical Engineering',
-        message:
-            'Dear Parent, Ananya\'s attendance in Basic Electrical Engineering (EE201) is currently at 60.0% (needs 21 consecutive lectures to achieve 75% cutoff). A special remedial clarification tutorial is scheduled this Thursday at 4:00 PM in Admin Block Room 108. Please advise her to attend.',
-        senderName: 'Prof. Ananth Kumar',
-        senderRole: 'HOD & First-Year Mentor (ECE)',
-        senderDepartment: 'Electronics & Communication',
-        senderPhone: '+91 98450 67890',
-        senderEmail: 'ananth.k@intelliattend.edu',
-        senderType: NotificationSenderType.faculty,
-        childId: 'child_2',
-        childName: 'Ananya Boora',
-        timestamp: DateTime.now().subtract(const Duration(hours: 2)),
-        priority: NotificationPriority.important,
-        actionLabel: 'Call Faculty',
-        actionRoute: 'call_mentor',
-        isRead: false,
-      ),
-      ParentNotificationMessage(
-        id: 'notif_3',
-        title: 'Annual Parent-Teacher Conference (PTM) Invitation',
-        message:
-            'Dear Parents, the Semester IV & II Parent-Teacher Conference will convene this Saturday, 28th Nov at 10:00 AM. We encourage all parents to interact with department faculty regarding academic progress, semester milestones, and placements.',
-        senderName: 'Office of the Principal',
-        senderRole: 'Executive Office • College Administration',
-        senderDepartment: 'Office of Principal Dr. V. Chandrasekhar',
-        senderPhone: '+91 80 2345 6700',
-        senderEmail: 'principal@intelliattend.edu',
-        senderType: NotificationSenderType.authority,
-        timestamp: DateTime.now().subtract(const Duration(hours: 5)),
-        priority: NotificationPriority.important,
-        actionLabel: 'View Circular',
-        actionRoute: 'notices',
-        isRead: false,
-      ),
-      ParentNotificationMessage(
-        id: 'notif_4',
-        title: 'Semester Examination Hall Ticket Eligibility Criterion',
-        message:
-            'Official Advisory: Mandatory 75% minimum aggregate attendance is strictly required for generating exam hall tickets. The condonation window for medical certificates closes on 30th Nov. Defaulter lists have been published on the departmental boards.',
-        senderName: 'Controller of Examinations',
-        senderRole: 'University Examination Branch',
-        senderDepartment: 'Office of the COE',
-        senderEmail: 'exams@intelliattend.edu',
-        senderType: NotificationSenderType.authority,
-        timestamp: DateTime.now().subtract(const Duration(hours: 22)),
-        priority: NotificationPriority.urgent,
-        actionLabel: 'View Attendance',
-        actionRoute: 'attendance',
-        isRead: true,
-      ),
-      ParentNotificationMessage(
-        id: 'notif_5',
-        title: 'Compiler Design Assignment #3 Grade Published',
-        message:
-            'Aarav\'s parsing algorithms assignment #3 has been evaluated and marked with Grade A (19/20). On-duty attendance for representing the university in the AI Hackathon has also been officially credited.',
-        senderName: 'Dr. Sunita Rao',
-        senderRole: 'Subject Professor (Compiler Design)',
-        senderDepartment: 'Computer Science & Engineering',
-        senderPhone: '+91 98450 33441',
-        senderEmail: 'sunita.rao@intelliattend.edu',
-        senderType: NotificationSenderType.faculty,
-        childId: 'child_1',
-        childName: 'Aarav Boora',
-        timestamp: DateTime.now().subtract(const Duration(days: 1, hours: 4)),
-        priority: NotificationPriority.info,
-        actionLabel: 'Call Faculty',
-        actionRoute: 'call_mentor',
-        isRead: true,
-      ),
-      ParentNotificationMessage(
-        id: 'notif_6',
-        title: 'Bus Route #14 Schedule Adjustment Notice',
-        message:
-            'Due to highway flyover construction along Koramangala Outer Ring Road, Bus #14 (Morning School Express) will depart 10 minutes earlier starting Monday. Real-time RFID card entry and exit notifications remain operational on your mobile app.',
-        senderName: 'Transport Department',
-        senderRole: 'Campus Fleet & Safety Division',
-        senderDepartment: 'Transport Office',
-        senderPhone: '+91 80 2345 6788',
-        senderType: NotificationSenderType.authority,
-        timestamp: DateTime.now().subtract(const Duration(days: 2)),
-        priority: NotificationPriority.info,
-        isRead: true,
-      ),
-      ParentNotificationMessage(
-        id: 'notif_7',
-        title: 'Medical Leave Sanctioned (Viral Fever)',
-        message:
-            'Medical leave application (leave_101) for viral fever (14 Nov – 16 Nov) has been validated by the medical officer and officially approved. On-Duty attendance credit for 6 missed classes has been recorded in the central ERP.',
-        senderName: 'Dean of Student Affairs',
-        senderRole: 'Student Welfare & Leave Sanctioning Authority',
-        senderDepartment: 'Academic Affairs Council',
-        senderType: NotificationSenderType.authority,
-        childId: 'child_1',
-        childName: 'Aarav Boora',
-        timestamp: DateTime.now().subtract(const Duration(days: 3)),
-        priority: NotificationPriority.info,
-        actionLabel: 'View Leave Record',
-        actionRoute: 'leaves',
-        isRead: true,
-      ),
-    ]);
-  }
 }

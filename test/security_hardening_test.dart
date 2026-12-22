@@ -8,6 +8,8 @@ import 'package:intelli_attend_faculty/Presentation/Features/Parent/Models/paren
 import 'package:intelli_attend_faculty/Services/app_update_service.dart';
 import 'package:intelli_attend_faculty/Services/fee_payment_service.dart';
 import 'package:intelli_attend_faculty/Services/gate_pass_token_service.dart';
+import 'package:intelli_attend_faculty/Services/leave_pin_guard.dart';
+import 'package:intelli_attend_faculty/Services/parent_authorization_guard.dart';
 
 void main() {
   setUpAll(() {
@@ -354,6 +356,73 @@ void main() {
         ),
         isFalse,
       );
+    });
+  });
+
+  group('Payload Child Authorization Guard', () {
+    test('accepts only authorized child IDs and rejects blanks/spoofed IDs', () {
+      const authorized = ['stu_1', 'stu_2'];
+      expect(ParentAuthorizationGuard.isAuthorizedChild('stu_1', authorized), isTrue);
+      expect(ParentAuthorizationGuard.isAuthorizedChild(' stu_2 ', authorized), isTrue);
+      expect(ParentAuthorizationGuard.isAuthorizedChild('stu_99', authorized), isFalse);
+      expect(ParentAuthorizationGuard.isAuthorizedChild('', authorized), isFalse);
+      expect(ParentAuthorizationGuard.isAuthorizedChild('   ', authorized), isFalse);
+    });
+
+    test('defers to server while authorized child list is still empty', () {
+      expect(ParentAuthorizationGuard.isAuthorizedChild('stu_1', const []), isTrue);
+      expect(ParentAuthorizationGuard.isAuthorizedChild('', const []), isFalse);
+    });
+  });
+
+  group('Leave PIN Hashing & Lockout', () {
+    test('stores a salted SHA-256 record, never the raw PIN', () {
+      final record = LeavePinGuard.createRecord('1234');
+      final parts = record.split(':');
+      expect(parts.length, 3);
+      expect(parts[0], 'v2');
+      expect(parts[1].length, 32);
+      expect(parts[2].length, 64);
+      expect(record.contains('1234'), isFalse);
+      expect(LeavePinGuard.isRecordedHash(record), isTrue);
+    });
+
+    test('verifies correct PIN and rejects wrong PIN with salt variance', () {
+      final a = LeavePinGuard.createRecord('4821');
+      final b = LeavePinGuard.createRecord('4821');
+      expect(a, isNot(b));
+      expect(LeavePinGuard.verifyPin('4821', a), isTrue);
+      expect(LeavePinGuard.verifyPin('4821', b), isTrue);
+      expect(LeavePinGuard.verifyPin('4822', a), isFalse);
+      expect(LeavePinGuard.verifyPin('', a), isFalse);
+      expect(LeavePinGuard.verifyPin('4821', null), isFalse);
+    });
+
+    test('supports one-time verification of legacy plaintext PINs', () {
+      expect(LeavePinGuard.verifyPin('9911', '9911'), isTrue);
+      expect(LeavePinGuard.verifyPin('9912', '9911'), isFalse);
+      expect(LeavePinGuard.verifyPin('9911', 'corrupted'), isFalse);
+    });
+
+    test('computes lockout remaining time and readable countdown', () {
+      expect(LeavePinGuard.remainingLockoutDuration(null), isNull);
+      expect(
+        LeavePinGuard.remainingLockoutDuration(10000, nowMs: 15000),
+        isNull,
+      );
+      expect(
+        LeavePinGuard.remainingLockoutDuration(70000, nowMs: 10000),
+        const Duration(seconds: 60),
+      );
+      expect(LeavePinGuard.formatRemaining(const Duration(seconds: 65)), '1m 06s');
+      expect(LeavePinGuard.formatRemaining(const Duration(seconds: 9)), '10s');
+    });
+  });
+
+  group('Certificate Pinning Configuration', () {
+    test('empty dotenv leaves production pinning unconfigured (fail-closed)', () {
+      expect(CertificatePinning.isConfigured, isFalse);
+      expect(CertificatePinning.pinnedHost, isNull);
     });
   });
 }

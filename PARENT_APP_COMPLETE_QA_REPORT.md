@@ -85,11 +85,11 @@ This single report consolidates: Final QA Report, Android Compatibility, iOS Com
 
 ## Permissions (AndroidManifest)
 
-POST_NOTIFICATIONS, USE_BIOMETRIC, VIBRATE, RECEIVE_BOOT_COMPLETED, WAKE_LOCK, CAMERA, RECORD_AUDIO, INTERNET, REQUEST_INSTALL_PACKAGES, MODIFY_AUDIO_SETTINGS, ACCESS_FINE/COARSE_LOCATION, READ/WRITE_EXTERNAL_STORAGE (maxSdk 28), READ_MEDIA_IMAGES.
+POST_NOTIFICATIONS, USE_BIOMETRIC, VIBRATE, RECEIVE_BOOT_COMPLETED, WAKE_LOCK, CAMERA, RECORD_AUDIO, INTERNET, REQUEST_INSTALL_PACKAGES (server-verified signed APK self-update), READ/WRITE_EXTERNAL_STORAGE (maxSdk 28), READ_MEDIA_IMAGES/VIDEO/VISUAL_USER_SELECTED. Unused location and MODIFY_AUDIO_SETTINGS permissions removed.
 
 ## Network Security
 
-`network_security_config.xml`: cleartext disabled by default; debug overrides allow user certs; dev domains (localhost, 127.0.0.1, 10.0.2.2, 192.168.0.106) permitted for local backend.
+Release `network_security_config.xml`: system-trusted TLS only with zero cleartext domains. Debug overlay (`src/debug/res/xml/network_security_config.xml`) allows user CAs and cleartext only for localhost, 127.0.0.1, 10.0.2.2, 192.168.1.62.
 
 ## Dark-Mode Launch (verified)
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
+import '../../../../Services/leave_pin_guard.dart';
 import '../../../../Services/parent_secure_storage.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
@@ -123,12 +124,15 @@ class _ApplyLeaveBottomSheetState extends State<ApplyLeaveBottomSheet> {
   }
 
   Future<bool> _showFallbackPinDialog() async {
-    final existingPin = await ParentSecureStorage.readLeaveConfirmPin();
-    final isCreatingPin = existingPin == null || existingPin.length != 4;
+    final storedRecord = await LeavePinGuard.loadOrMigrateRecord();
+    final isCreatingPin = storedRecord == null;
+    final lockout = await LeavePinGuard.getRemainingLockout();
     if (!mounted) return false;
 
     final pinController = TextEditingController();
-    String? errorText;
+    String? errorText = lockout != null
+        ? 'Too many attempts. Try again in ${LeavePinGuard.formatRemaining(lockout)}.'
+        : null;
 
     final verified = await showDialog<bool>(
       context: context,
@@ -199,6 +203,14 @@ class _ApplyLeaveBottomSheetState extends State<ApplyLeaveBottomSheet> {
                 foregroundColor: Colors.black,
               ),
               onPressed: () async {
+                final activeLockout = await LeavePinGuard.getRemainingLockout();
+                if (activeLockout != null) {
+                  setDialogState(
+                    () => errorText =
+                        'Too many attempts. Try again in ${LeavePinGuard.formatRemaining(activeLockout)}.',
+                  );
+                  return;
+                }
                 final entered = pinController.text.trim();
                 if (entered.length != 4) {
                   setDialogState(
@@ -207,12 +219,22 @@ class _ApplyLeaveBottomSheetState extends State<ApplyLeaveBottomSheet> {
                   return;
                 }
                 if (isCreatingPin) {
-                  await ParentSecureStorage.writeLeaveConfirmPin(entered);
+                  await ParentSecureStorage.writeLeaveConfirmPinRecord(
+                    LeavePinGuard.createRecord(entered),
+                  );
+                  await LeavePinGuard.resetFailures();
                   if (ctx.mounted) Navigator.pop(ctx, true);
-                } else if (entered == existingPin) {
-                  Navigator.pop(ctx, true);
+                } else if (LeavePinGuard.verifyPin(entered, storedRecord)) {
+                  await LeavePinGuard.resetFailures();
+                  if (ctx.mounted) Navigator.pop(ctx, true);
                 } else {
-                  setDialogState(() => errorText = 'Incorrect PIN. Try again.');
+                  final locked = await LeavePinGuard.registerFailedAttempt();
+                  if (!ctx.mounted) return;
+                  setDialogState(
+                    () => errorText = locked
+                        ? 'Too many attempts. Try again in ${LeavePinGuard.formatRemaining(LeavePinGuard.lockoutDuration)}.'
+                        : 'Incorrect PIN. Try again.',
+                  );
                 }
               },
               child: const Text(

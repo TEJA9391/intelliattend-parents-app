@@ -18,8 +18,10 @@ import '../../../../Services/faculty_service.dart';
 import '../../../../Services/notification_service.dart';
 import '../../../../Services/eta_notification_bridge.dart';
 import '../Models/trip_eta_status.dart';
+import '../../../../Services/parent_authorization_guard.dart';
 import '../../../../Services/parent_secure_storage.dart';
 import '../../../../Services/persistence_service.dart';
+import '../../../../Services/screen_protection_service.dart';
 import '../../../../Services/sync_fcm_handler.dart';
 import '../../../../Services/websocket_service.dart';
 import '../../../../Theme/theme_controller.dart';
@@ -944,12 +946,11 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   /// the logged-in parent's authorized children. Prevents a poisoned
   /// FCM/WS/deep-link payload from injecting another parent's child data.
   /// When _children is empty (not yet loaded), allow (server is authority).
-  bool _isAuthorizedChild(String childId) {
-    final id = childId.trim();
-    if (id.isEmpty) return false;
-    if (_children.isEmpty) return true;
-    return _children.any((c) => c.id == id);
-  }
+  bool _isAuthorizedChild(String childId) =>
+      ParentAuthorizationGuard.isAuthorizedChild(
+        childId,
+        _children.map((c) => c.id),
+      );
 
   Future<void> _loadSavedVisibleChildIds() async {
     try {
@@ -2686,13 +2687,17 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.inactive) {
+      // Hide parent/child PII from the Android recents preview while backgrounded.
+      ScreenProtectionService.acquireBackground();
       // Pause polling while backgrounded to save battery.
       _liveTransitPollTimer?.cancel();
       _liveTransitPollTimer = null;
       _transitSimulationTimer?.cancel();
       _transitSimulationTimer = null;
     } else if (state == AppLifecycleState.resumed) {
+      ScreenProtectionService.releaseBackground();
       // Resume polling only if a child is on a live trip.
       final active = activeChildTransit;
       if (active != null && active.isOnBus && !active.isReached) {
@@ -2703,6 +2708,7 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    ScreenProtectionService.releaseBackground();
     WidgetsBinding.instance.removeObserver(this);
     _disposed = true;
     _wsSubscription?.cancel();

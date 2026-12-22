@@ -115,18 +115,6 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
     final child = controller.activeChild;
     final subjects = controller.subjects;
 
-    // Show loading/empty state until children are loaded (no mock placeholder).
-    if (controller.children.isEmpty) {
-      return Scaffold(
-        backgroundColor: AppTheme.bg(context),
-        body: Center(
-          child: controller.isLoading || !controller.childrenLoaded
-              ? const CircularProgressIndicator(color: AppTheme.accentTeal)
-              : const Text('No children linked'),
-        ),
-      );
-    }
-
     const paleGreenBar = Color(0xFFA3E635); // Pale green / Lime
     final topPadding = MediaQuery.paddingOf(context).top;
     final headerHeight = topPadding + 68.0;
@@ -144,6 +132,7 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
             ),
             children: [
               OfflineBanner(isOffline: !_isConnected),
+
               // 1. Child Switcher (Multi-child toggle)
               const ChildSwitcherBar(),
 
@@ -737,7 +726,6 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
     final serverTimetable = controller.weeklyTimetableForChild(child.id);
     final weeklySchedule =
         serverTimetable ?? <String, List<PeriodAttendance>>{};
-
     final dayKeys = weeklySchedule.keys.toList();
     int selectedDayIdx = 0;
 
@@ -773,6 +761,68 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
+            // Guard against empty schedule (no server data) — show honest
+            // empty state instead of crashing with a range error.
+            if (dayKeys.isEmpty) {
+              return Container(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+                ),
+                decoration: BoxDecoration(
+                  color: AppTheme.surface(ctx),
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                ),
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Center(
+                      child: Container(
+                        width: 36,
+                        height: 4,
+                        margin: const EdgeInsets.only(bottom: 16),
+                        decoration: BoxDecoration(
+                          color: AppTheme.border(ctx),
+                          borderRadius: BorderRadius.circular(2),
+                        ),
+                      ),
+                    ),
+                    Text('Timetable',
+                        style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: AppTheme.text(ctx))),
+                    const SizedBox(height: 12),
+                    Center(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 24),
+                        child: Column(
+                          children: [
+                            Icon(Icons.calendar_today_outlined,
+                                size: 40,
+                                color: AppTheme.textSecondary(ctx)),
+                            const SizedBox(height: 12),
+                            Text('No timetable available',
+                                style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppTheme.text(ctx))),
+                            const SizedBox(height: 6),
+                            Text('Timetable will appear here once the school provides the schedule.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    fontSize: 12,
+                                    color: AppTheme.textSecondary(ctx))),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
             final activeDayKey = dayKeys[selectedDayIdx];
             final currentClasses = weeklySchedule[activeDayKey] ?? [];
 

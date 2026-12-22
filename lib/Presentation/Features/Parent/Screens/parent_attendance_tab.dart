@@ -681,20 +681,26 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                 padding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                 decoration: BoxDecoration(
-                  color: (hasDue
-                          ? const Color(0xFFEF4444)
-                          : const Color(0xFF10B981))
+                  color: (_fees.isEmpty
+                          ? const Color(0xFF64748B)
+                          : (hasDue
+                              ? const Color(0xFFEF4444)
+                              : const Color(0xFF10B981)))
                       .withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
-                  hasDue ? 'Term-2 Due' : 'All Paid',
+                  _fees.isEmpty
+                      ? 'No Data'
+                      : (hasDue ? 'Term-2 Due' : 'All Paid'),
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.bold,
-                    color: hasDue
-                        ? const Color(0xFFEF4444)
-                        : const Color(0xFF10B981),
+                    color: _fees.isEmpty
+                        ? const Color(0xFF64748B)
+                        : (hasDue
+                            ? const Color(0xFFEF4444)
+                            : const Color(0xFF10B981)),
                   ),
                 ),
               ),
@@ -727,27 +733,37 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        hasDue ? 'Outstanding Amount' : 'Fee Status',
+                        _fees.isEmpty
+                            ? 'Fee Status'
+                            : (hasDue ? 'Outstanding Amount' : 'Fee Status'),
                         style: TextStyle(
                           fontSize: 11,
-                          color: hasDue
-                              ? (isDark
-                                  ? const Color(0xFFF59E0B)
-                                  : const Color(0xFFD97706))
-                              : const Color(0xFF10B981),
+                          color: _fees.isEmpty
+                              ? AppTheme.textSecondary(context)
+                              : (hasDue
+                                  ? (isDark
+                                      ? const Color(0xFFF59E0B)
+                                      : const Color(0xFFD97706))
+                                  : const Color(0xFF10B981)),
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                       Text(
-                        hasDue ? _formatInr(totalDue) : 'All Dues Cleared',
+                        _fees.isEmpty
+                            ? 'No fee data available'
+                            : (hasDue
+                                ? _formatInr(totalDue)
+                                : 'All Dues Cleared'),
                         style: TextStyle(
                           fontSize: hasDue ? 18 : 15,
                           fontWeight: FontWeight.w900,
-                          color: hasDue
-                              ? (isDark
-                                  ? const Color(0xFFF59E0B)
-                                  : const Color(0xFFD97706))
-                              : const Color(0xFF10B981),
+                          color: _fees.isEmpty
+                              ? AppTheme.textSecondary(context)
+                              : (hasDue
+                                  ? (isDark
+                                      ? const Color(0xFFF59E0B)
+                                      : const Color(0xFFD97706))
+                                  : const Color(0xFF10B981)),
                         ),
                       ),
                     ],

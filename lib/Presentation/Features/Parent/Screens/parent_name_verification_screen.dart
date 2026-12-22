@@ -208,7 +208,7 @@ class _ParentNameVerificationScreenState
   List<ChildProfile> _buildOfflineFallbackChildren(String surname) {
     return [
       ChildProfile(
-        id: 'child_1',
+        id: 'demo_1',
         name: 'Aarav $surname',
         rollNumber: '14',
         program: 'Class 10',
@@ -220,7 +220,7 @@ class _ParentNameVerificationScreenState
         overallAttendance: 94.6,
       ),
       ChildProfile(
-        id: 'child_2',
+        id: 'demo_2',
         name: 'Ananya $surname',
         rollNumber: '22',
         program: 'Class 7',
@@ -232,7 +232,7 @@ class _ParentNameVerificationScreenState
         overallAttendance: 91.2,
       ),
       ChildProfile(
-        id: 'child_3',
+        id: 'demo_3',
         name: 'Rohan $surname',
         rollNumber: '08',
         program: 'Class 4',
@@ -267,7 +267,7 @@ class _ParentNameVerificationScreenState
       return;
     }
 
-    if (phoneDigits.length < 10) {
+    if (phoneDigits.length != 10) {
       setState(() {
         _errorMessage =
             'Please enter your registered 10-digit phone number to verify your parent record.';

@@ -436,6 +436,8 @@ class ParentSecureStorage {
       _keyVerifiedAccountUid,
       _keyLeaveConfirmPin,
       _keyHealthChildIds,
+      _keyLinkedChildren,
+      _keyVisibleChildIds,
       for (final id in allChildIds) ...[
         'parent_health_record_$id',
         'parent_health_sync_pending_$id',

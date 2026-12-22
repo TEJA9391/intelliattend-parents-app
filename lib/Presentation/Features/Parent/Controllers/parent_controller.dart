@@ -262,6 +262,7 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
       final noNetwork = !results.any((r) => r != ConnectivityResult.none);
       if (noNetwork) {
         debugPrint('[ParentSync] No network — using cached data');
+        _initialSyncSettled = true;
         return;
       }
       await ApiClient().dio
@@ -269,8 +270,10 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
               options: Options(extra: {'retry_count': 0}),
               onReceiveProgress: null)
           .timeout(const Duration(seconds: 2));
+      _initialSyncSettled = true;
     } catch (e) {
       debugPrint('[ParentSync] Server unreachable — using cached data: $e');
+      _initialSyncSettled = true;
       return;
     }
 
@@ -626,8 +629,10 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       notifyListeners();
+      _initialSyncSettled = true;
     } catch (e) {
       debugPrint('[ParentSync] fetchProfileFromServer error: $e');
+      _initialSyncSettled = true;
     }
   }
 
@@ -905,6 +910,12 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   bool get isLoading => _isLoading;
   bool _childrenLoaded = false;
   bool get childrenLoaded => _childrenLoaded;
+
+  // Set true once the first fetchProfileFromServer() attempt has settled
+  // (success or failure). Prevents an endless loading spinner when the server
+  // is unreachable and there is no cached data.
+  bool _initialSyncSettled = false;
+  bool get initialSyncSettled => _initialSyncSettled;
 
   String _activeChildId = ''; // set when children load
   String get activeChildId => _activeChildId;
@@ -2734,66 +2745,89 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   /// 2. `POST /api/v1/parent/auth/logout` with `{fcm_token, device_id}` (best effort)
   /// 3. `await FirebaseAuth.instance.signOut()` and wipe local session state.
   static Future<void> logout(BuildContext context) async {
-    await EtaNotificationBridge.instance.stop();
-    final dio = ApiClient().dio;
-    final prefs = await SharedPreferences.getInstance();
+    // Fire-and-forget ALL heavy work (server calls + full wipe) so logout
+    // returns to the login screen immediately.
+    unawaited(_logoutServerSide());
+    unawaited(ForceLogoutService().wipeLocalState());
 
-    String deviceId = '';
+    // Clear the local login flag synchronously-ish so the gate doesn't
+    // re-authenticate on the next frame.
     try {
-      final snapshot = await HardwareService.getDeviceSnapshot()
-          .timeout(const Duration(seconds: 3));
-      if (snapshot.deviceId.isNotEmpty && snapshot.deviceId != 'error') {
-        deviceId = snapshot.deviceId;
-      }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('is_logged_in');
     } catch (_) {}
-
-    String fcmToken = prefs.getString('fcm_token') ?? '';
-    if (fcmToken.isEmpty) {
-      try {
-        fcmToken = await FirebaseMessaging.instance
-                .getToken()
-                .timeout(const Duration(seconds: 2)) ??
-            '';
-      } catch (_) {}
-    }
-
-    if (deviceId.isNotEmpty) {
-      try {
-        await dio
-            .delete(
-              '/api/v1/parent/device/enrollment/$deviceId',
-              options: Options(extra: {'retry_count': 2}),
-            )
-            .timeout(const Duration(seconds: 5));
-      } catch (_) {}
-    }
-
-    final authSessionId = await ParentSecureStorage.getAuthSessionId();
-
     try {
-      await dio
-          .post(
-            '/api/v1/parent/auth/logout',
-            data: {
-              'fcm_token': fcmToken,
-              'device_id': deviceId,
-              if (authSessionId != null && authSessionId.isNotEmpty)
-                'session_id': authSessionId,
-            },
-            options: Options(extra: {'retry_count': 2}),
-          )
-          .timeout(const Duration(seconds: 5));
+      await ParentSecureStorage.clearSessionToken();
     } catch (_) {}
-
-    // Shared wipe (same as 401/ForceLogoutService): WS, Firebase, secure
-    // storage, prefs, Hive, hardware key, enrollment state.
-    await ForceLogoutService().wipeLocalState();
 
     if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pushNamedAndRemoveUntil(
       '/login',
       (route) => false,
     );
+  }
+
+  static Future<void> _logoutServerSide() async {
+    try {
+      await EtaNotificationBridge.instance.stop();
+    } catch (_) {}
+    try {
+      final dio = ApiClient().dio;
+      final prefs = await SharedPreferences.getInstance();
+
+      String deviceId = '';
+      try {
+        final snapshot = await HardwareService.getDeviceSnapshot()
+            .timeout(const Duration(seconds: 2));
+        if (snapshot.deviceId.isNotEmpty && snapshot.deviceId != 'error') {
+          deviceId = snapshot.deviceId;
+        }
+      } catch (_) {}
+
+      String fcmToken = prefs.getString('fcm_token') ?? '';
+      if (fcmToken.isEmpty) {
+        try {
+          fcmToken = await FirebaseMessaging.instance
+                  .getToken()
+                  .timeout(const Duration(seconds: 2)) ??
+              '';
+        } catch (_) {}
+      }
+
+      if (deviceId.isNotEmpty) {
+        try {
+          await dio
+              .delete(
+                '/api/v1/parent/device/enrollment/$deviceId',
+                options: Options(extra: {'retry_count': 1}),
+              )
+              .timeout(const Duration(seconds: 3));
+        } catch (_) {}
+      }
+
+      final authSessionId = await ParentSecureStorage.getAuthSessionId();
+      try {
+        await dio
+            .post(
+              '/api/v1/parent/auth/logout',
+              data: {
+                'fcm_token': fcmToken,
+                'device_id': deviceId,
+                if (authSessionId != null && authSessionId.isNotEmpty)
+                  'session_id': authSessionId,
+              },
+              options: Options(extra: {'retry_count': 1}),
+            )
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+
+      try {
+        WebSocketService().disconnect();
+      } catch (_) {}
+      try {
+        await FirebaseAuth.instance.signOut();
+      } catch (_) {}
+    } catch (_) {}
   }
 
   Future<void> refreshData() async {

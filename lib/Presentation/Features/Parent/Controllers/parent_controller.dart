@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
-import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
@@ -20,6 +19,7 @@ import '../../../../Services/eta_notification_bridge.dart';
 import '../Models/trip_eta_status.dart';
 import '../../../../Services/parent_authorization_guard.dart';
 import '../../../../Services/parent_display_text.dart';
+import '../../../../Services/parent_logout_credentials.dart';
 import '../../../../Services/parent_secure_storage.dart';
 import '../../../../Services/persistence_service.dart';
 import '../../../../Services/screen_protection_service.dart';
@@ -2498,17 +2498,23 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Explicit user-initiated logout only:
-  /// 1. `DELETE /api/v1/parent/device/enrollment/{deviceId}` (best effort)
-  /// 2. `POST /api/v1/parent/auth/logout` with `{fcm_token, device_id}` (best effort)
-  /// 3. `await FirebaseAuth.instance.signOut()` and wipe local session state.
+  /// 1. Capture session/device/FCM/Bearer credentials BEFORE any wipe.
+  /// 2. `DELETE /api/v1/parent/device/enrollment/{deviceId}` (best effort)
+  /// 3. `POST /api/v1/parent/auth/logout` with captured credentials (best effort)
+  /// 4. `ForceLogoutService.wipeLocalState()` signs out Firebase and wipes all
+  ///    local state, including encrypted storage and hardware keys.
   static Future<void> logout(BuildContext context) async {
-    // Fire-and-forget ALL heavy work (server calls + full wipe) so logout
-    // returns to the login screen immediately.
-    unawaited(_logoutServerSide());
+    // Snapshot every credential BEFORE starting the local wipe so server-side
+    // revocation never loses session_id/fcm_token or its Authorization header.
+    final credentials = await _captureLogoutCredentials();
+
+    // Fire-and-forget server revocation and full wipe so logout returns to the
+    // login screen immediately.
+    unawaited(_logoutServerSide(credentials));
     unawaited(ForceLogoutService().wipeLocalState());
 
-    // Clear the local login flag synchronously-ish so the gate doesn't
-    // re-authenticate on the next frame.
+    // Belt-and-braces local login flag removal so the gate cannot re-auth on
+    // the next frame while the wipe completes in the background.
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('is_logged_in');
@@ -2524,65 +2530,86 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  static Future<void> _logoutServerSide() async {
+  static Future<ParentLogoutCredentials> _captureLogoutCredentials() async {
+    String deviceId = '';
+    try {
+      final snapshot = await HardwareService.getDeviceSnapshot()
+          .timeout(const Duration(milliseconds: 600));
+      if (snapshot.deviceId.isNotEmpty && snapshot.deviceId != 'error') {
+        deviceId = snapshot.deviceId;
+      }
+    } catch (_) {}
+
+    String fcmToken = '';
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      fcmToken = prefs.getString('fcm_token') ?? '';
+    } catch (_) {}
+
+    String? authSessionId;
+    String? sessionToken;
+    try {
+      authSessionId = await ParentSecureStorage.getAuthSessionId();
+      sessionToken = await ParentSecureStorage.getSessionToken();
+    } catch (_) {}
+
+    String? idToken;
+    try {
+      idToken = await FirebaseAuth.instance.currentUser
+          ?.getIdToken()
+          .timeout(const Duration(milliseconds: 600));
+    } catch (_) {}
+
+    return ParentLogoutCredentials(
+      deviceId: deviceId,
+      fcmToken: fcmToken,
+      authSessionId: authSessionId,
+      sessionToken: sessionToken,
+      idToken: idToken,
+    );
+  }
+
+  static Future<void> _logoutServerSide(
+    ParentLogoutCredentials credentials,
+  ) async {
     try {
       await EtaNotificationBridge.instance.stop();
     } catch (_) {}
     try {
       final dio = ApiClient().dio;
-      final prefs = await SharedPreferences.getInstance();
+      final headers = <String, dynamic>{};
+      final auth = credentials.authorizationToken;
+      if (auth != null) headers['Authorization'] = auth;
+      final options = Options(
+        headers: headers,
+        // Preserve the captured Authorization token through AuthInterceptor;
+        // FirebaseAuth.signOut() in wipeLocalState must not invalidate it.
+        extra: {'retry_count': 1, '_auth_retried': true},
+      );
 
-      String deviceId = '';
-      try {
-        final snapshot = await HardwareService.getDeviceSnapshot()
-            .timeout(const Duration(seconds: 2));
-        if (snapshot.deviceId.isNotEmpty && snapshot.deviceId != 'error') {
-          deviceId = snapshot.deviceId;
-        }
-      } catch (_) {}
-
-      String fcmToken = prefs.getString('fcm_token') ?? '';
-      if (fcmToken.isEmpty) {
-        try {
-          fcmToken = await FirebaseMessaging.instance
-                  .getToken()
-                  .timeout(const Duration(seconds: 2)) ??
-              '';
-        } catch (_) {}
-      }
-
-      if (deviceId.isNotEmpty) {
+      if (credentials.deviceId.isNotEmpty) {
         try {
           await dio
               .delete(
-                '/api/v1/parent/device/enrollment/$deviceId',
-                options: Options(extra: {'retry_count': 1}),
+                '/api/v1/parent/device/enrollment/${credentials.deviceId}',
+                options: options,
               )
               .timeout(const Duration(seconds: 3));
         } catch (_) {}
       }
 
-      final authSessionId = await ParentSecureStorage.getAuthSessionId();
       try {
         await dio
             .post(
               '/api/v1/parent/auth/logout',
-              data: {
-                'fcm_token': fcmToken,
-                'device_id': deviceId,
-                if (authSessionId != null && authSessionId.isNotEmpty)
-                  'session_id': authSessionId,
-              },
-              options: Options(extra: {'retry_count': 1}),
+              data: credentials.toLogoutBody(),
+              options: options,
             )
             .timeout(const Duration(seconds: 3));
       } catch (_) {}
 
       try {
         WebSocketService().disconnect();
-      } catch (_) {}
-      try {
-        await FirebaseAuth.instance.signOut();
       } catch (_) {}
     } catch (_) {}
   }

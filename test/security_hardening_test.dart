@@ -9,6 +9,7 @@ import 'package:intelli_attend_faculty/Services/app_update_service.dart';
 import 'package:intelli_attend_faculty/Services/fee_payment_service.dart';
 import 'package:intelli_attend_faculty/Services/gate_pass_token_service.dart';
 import 'package:intelli_attend_faculty/Services/leave_pin_guard.dart';
+import 'package:intelli_attend_faculty/Services/parent_logout_credentials.dart';
 import 'package:intelli_attend_faculty/Services/parent_authorization_guard.dart';
 
 void main() {
@@ -423,6 +424,32 @@ void main() {
     test('empty dotenv leaves production pinning unconfigured (fail-closed)', () {
       expect(CertificatePinning.isConfigured, isFalse);
       expect(CertificatePinning.pinnedHost, isNull);
+    });
+  });
+
+  group('Logout Credential Snapshot', () {
+    test('captures session_id and Bearer token independently of local wipe', () {
+      const credentials = ParentLogoutCredentials(
+        deviceId: 'dev_1',
+        fcmToken: 'fcm_token_1',
+        authSessionId: 'sess_1',
+        sessionToken: 'server_jwt',
+        idToken: 'firebase_id_token',
+      );
+      expect(credentials.toLogoutBody(), {
+        'fcm_token': 'fcm_token_1',
+        'device_id': 'dev_1',
+        'session_id': 'sess_1',
+      });
+      expect(credentials.authorizationToken, 'Bearer firebase_id_token');
+    });
+
+    test('falls back to server session token when Firebase token is absent', () {
+      const credentials = ParentLogoutCredentials(
+        sessionToken: 'server_jwt',
+      );
+      expect(credentials.authorizationToken, 'Bearer server_jwt');
+      expect(credentials.toLogoutBody().containsKey('session_id'), isFalse);
     });
   });
 }

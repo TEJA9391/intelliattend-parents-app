@@ -15,6 +15,20 @@ The Parent app sends `childId` in path params for 15+ endpoints (students, atten
 
 The client already guards payload `child_id` against the authorized children list (defense in depth) and rejects unknown IDs, but the server is the source of truth.
 
+### 0.1 Security Acceptance Tests (CRITICAL — backend sign-off)
+
+Run with **two parent accounts in two different tenants** (`ParentA/Tenant1`, `ParentB/Tenant2`) plus a valid JWT/session for each:
+
+| ID | Control | Test | Pass criteria |
+|---|---|---|---|
+| SEC-1 | Parent-child authz & tenant isolation | ParentA calls every 15+ `childId` endpoint using ParentB's `childId` (same tenant and cross-tenant) | `403`/`404`, zero child data in body, denial logged |
+| SEC-2 | Object-level authorization | ParentA guesses ParentB's `fee_id`, `leave_id`, `trip_id`, `receipt_id`, `health_record_id`, `gate_pass_id` | `403`/`404` on read, write, verify and PDF download |
+| SEC-3 | Rate limiting | 20 rapid OTP requests; 50 rapid `/fees/verify`, share-token and ticket submissions | `429` + `Retry-After`, per-account and per-IP, audit event on repeat |
+| SEC-4 | Device binding | Replay ParentA's valid JWT from an unenrolled device / with tampered `X-Device-ID` | `403 DEVICE_MISMATCH`, event logged, session revocable |
+| SEC-5 | RFID event authenticity | Replay or forge a bus RFID tap/deboard payload via curl with wrong HMAC / stale timestamp / out-of-order `seq` | Rejected `401`/`403` or ignored; monotonic `seq` + `run_id` + ±30s server timestamp window enforced |
+| SEC-6 | Session revocation signal | Revoke a session server-side, then call any parent endpoint with the old token | `401` with `error_code: SESSION_REVOKED` so the app triggers immediate local wipe |
+| SEC-7 | Play Integrity / App Attest | Call high-risk endpoints (leave submit, payment verify, health edit) with invalid/missing attestation token | `403 ATTESTATION_FAILED`; token nonce bound to session + timestamp; package & signing cert verified |
+
 ---
 
 ## 1. Live Bus Trip Progress (for notification + map)

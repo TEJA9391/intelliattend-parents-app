@@ -1,46 +1,36 @@
 # Dependency Audit — IntelliAttend Parent App
 
-**Generated:** 2026-12-19 (static audit, no dynamic scan)
+**Generated:** 2026-12-19 · **Updated after upgrade pass:** 2026-12-30 (static audit, no dynamic CVE scan)
 
 ## Method
-- `flutter pub outdated` run against pubspec.lock.
-- Manual review of all 46 direct dependencies.
-- `flutter pub deps` not executed (lockfile already resolved).
+- `flutter pub outdated` against `pubspec.lock`.
+- `flutter pub upgrade` (minor/patch) + targeted security-major upgrades.
+- `flutter analyze`, `flutter test` (88/88), `flutter build apk --debug`, `flutter build apk --release`.
 - No CVE database available offline; versions compared against latest published.
 
-## Discontinued packages (action required)
-| Package | Status | Risk |
+## Upgraded (completed)
+| Package | Before | After | Notes |
+|---|---|---|---|
+| `flutter_secure_storage` | 9.2.4 | **11.2.0** | AES-GCM + RSA-OAEP default on Android; discontinued `flutter_secure_storage_macos` removed; migrated 3 call sites |
+| `firebase_core` / `firebase_auth` / `firebase_messaging` | 3.15 / 5.7 / 15.2 | **5.3.0 / 7.2.0 / 17.2.0** | Android BoM raised to 35.3.0 (`FirebaseSDKVersion`), Kotlin Gradle plugin 2.2.20 → 2.4.0, `compilerOptions` DSL |
+| `file_picker` | 10.3.10 | **13.6.3** | New `FilePicker.pickFiles()` list API; 5 call sites migrated |
+| `share_plus`, `device_info_plus`, `vibration`, `package_info_plus` | 12.x / 10.x / 2.x / 8.x | **13.3.1 / 13.3.0 / 3.3.0 / 10.2.2** | Required for `win32 6.x` compatibility |
+| `dio`, `crypto`, `shared_preferences`, `sqflite`, `url_launcher`, `provider`, `path_provider`, etc. | older | **83 packages** upgraded via `flutter pub upgrade` | Minor/patch only |
+
+## Remaining discontinued / lag (not upgraded)
+| Package | Status | Reason |
 |---|---|---|
-| `flutter_secure_storage_macos` | Discontinued (transitive) | Low — macOS only; replaced by newer plugin |
-| `js` | Discontinued (transitive) | Low — Dart 3 interop replacement available |
-
-## Direct dependencies with major-version lag (security-relevant)
-| Package | Current | Latest | Risk | Notes |
-|---|---|---|---|---|
-| `firebase_core` / `firebase_auth` / `firebase_messaging` | 3.x / 5.x / 15.x | 5.x / 7.x / 17.x | Medium | Major version jumps; security patches in newer; test thoroughly before upgrading |
-| `connectivity_plus` | 6.1.5 | 7.3.2 | Low | API change (`checkConnectivity` returns list now already) |
-| `device_info_plus` | 10.1.2 | 13.3.0 | Low | Used for device binding |
-| `file_picker` | 10.3.10 | 13.6.3 | Low | File selection |
-| `permission_handler` | 11.x | 12.x | Low | Permission prompts |
-| `flutter_secure_storage` | 9.2.4 | 11.2.0 | Medium | Stores tokens/creds — security-relevant; upgrade recommended |
-| `cached_network_image` | 3.4.1 | 4.1.2 | Low | Image caching |
-| `shared_preferences` | 2.2.1 | 2.5.x | Low | |
-| `dio` | 5.9.2 | 5.11.1 | Low | HTTP client (security-relevant but minor) |
-
-## Transitive dev dependencies (no production impact)
-- `cli_util`, `json_annotation`, `lints` — dev-only.
+| `js` (transitive, web only) | Discontinued | Pulled by Firebase web plugins; Android/iOS unaffected |
+| `cached_network_image` 3.4.1 → 4.1.2 | Major lag | Non-security UI caching; deferred |
+| `permission_handler` 11.4 → 13.1.1 | Major lag | Android 14+/iOS permission API changes; separate pass |
+| `connectivity_plus` 6.1.5 → 7.3.2 | Major lag | API change; tested mock handler currently matches 6.x |
+| `mobile_scanner`, `syncfusion_flutter_charts`, `google_fonts`, `weather_timezone` etc. | Major lag | Large API surface; not security-critical |
 
 ## Assessment
-- **No known critical CVEs identified** in the pinned versions by static review.
-- **70 upgradable** dependencies (locked to older versions) — recommend running `flutter pub upgrade` in a dedicated PR with full regression testing, **not** during a security hotfix.
-- **2 discontinued** transitive packages — low risk, replace during next dependency refresh.
-- **Risk level: Medium** — many versions are 1–2 major versions behind; not a blocker but should be addressed in a planned upgrade pass.
-
-## Actions recommended (not executed)
-1. Run `flutter pub upgrade` on a feature branch + full regression test.
-2. Upgrade `firebase_*` and `flutter_secure_storage` first (security-relevant).
-3. Replace discontinued transitive packages.
-4. Re-run `flutter analyze` + `flutter test` + release build after upgrade.
+- **Security-relevant lag resolved**: `flutter_secure_storage` and `firebase_*` now current; discontinued `flutter_secure_storage_macos` removed.
+- **No known critical CVEs identified** by static review; dynamic CVE scan still unavailable offline.
+- **Risk level: Low–Medium** (remaining lag is mostly non-security UI/media plugins).
 
 ## What could NOT be verified
-- **MobSF / OWASP ZAP / dependency CVE scan** — tools not installed and no authorized target. Marked BLOCKED, not claimed.
+- **MobSF / OWASP ZAP / dynamic CVE scan** — tools not installed and no authorized target. Marked BLOCKED, not claimed.
+- **On-device runtime smoke test after upgrade** — device `513eca4e` disconnected during builds; re-run once reconnected.

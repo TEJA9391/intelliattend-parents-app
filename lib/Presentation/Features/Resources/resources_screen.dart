@@ -797,16 +797,17 @@ class _ResourcesScreenState extends State<ResourcesScreen> {
                   if (!isUploading) ...[
                     InkWell(
                       onTap: () async {
-                        final result = await FilePicker.platform.pickFiles(
+                        final result = await FilePicker.pickFiles(
                           type: FileType.custom,
                           allowedExtensions: ['pdf', 'doc', 'docx', 'ppt', 'pptx', 'xls', 'xlsx', 'txt', 'csv', 'jpg', 'jpeg', 'png', 'zip'],
                         );
-                        if (result != null) {
+                        if (result.isNotEmpty) {
+                          final file = result.first;
                           setSheetState(() {
-                            pickedFilePath = result.files.single.path;
-                            pickedFileName = result.files.single.name;
-                            pickedExtension = result.files.single.extension;
-                            pickedFileSize = result.files.single.size;
+                            pickedFilePath = file.path;
+                            pickedFileName = file.name;
+                            pickedExtension = file.extension;
+                            pickedFileSize = file.lengthSync() ?? 0;
                           });
                         }
                       },

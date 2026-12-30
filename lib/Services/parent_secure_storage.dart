@@ -13,7 +13,8 @@ class ParentSecureStorage {
   ParentSecureStorage._();
 
   static const FlutterSecureStorage _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+    // v11+ uses AES-GCM + RSA-OAEP by default on Android.
+    aOptions: const AndroidOptions(),
     iOptions: IOSOptions(
       accessibility: KeychainAccessibility.first_unlock,
     ),

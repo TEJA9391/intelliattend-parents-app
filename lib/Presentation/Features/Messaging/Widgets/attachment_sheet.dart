@@ -91,10 +91,10 @@ class _AttachmentSheetState extends State<AttachmentSheet>
 
   Future<void> _pickDocument() async {
     HapticService.medium();
-    final result = await FilePicker.platform.pickFiles(allowMultiple: true);
-    if (result == null || result.files.isEmpty || !mounted) return;
+    final result = await FilePicker.pickFiles();
+    if (result.isEmpty || !mounted) return;
     final attachments = <ChatAttachment>[];
-    for (final file in result.files) {
+    for (final file in result) {
       final path = file.path;
       if (path == null) continue;
       final ext = file.extension?.toLowerCase() ?? '';
@@ -113,11 +113,11 @@ class _AttachmentSheetState extends State<AttachmentSheet>
   Future<void> _pickFiles(
       List<String> extensions, MessageContentType type, String mime) async {
     HapticService.medium();
-    final result = await FilePicker.platform.pickFiles(
+    final result = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: extensions,
     );
-    final file = (result == null || result.files.isEmpty) ? null : result.files.first;
+    final file = result.isEmpty ? null : result.first;
     if (file == null || file.path == null || !mounted) return;
     _deliver([
       ChatAttachment(

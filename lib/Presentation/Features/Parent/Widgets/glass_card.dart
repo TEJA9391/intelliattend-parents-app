@@ -23,8 +23,13 @@ class GlassCard extends StatelessWidget {
     this.borderColor,
   });
 
-  static bool get blurEnabled =>
-      const bool.fromEnvironment('GLASS_BLUR', defaultValue: true);
+  static bool get blurEnabled {
+    if (!const bool.fromEnvironment('GLASS_BLUR', defaultValue: true)) {
+      return false;
+    }
+    final binding = WidgetsFlutterBinding.ensureInitialized();
+    return !binding.platformDispatcher.accessibilityFeatures.reduceMotion;
+  }
 
   @override
   Widget build(BuildContext context) {

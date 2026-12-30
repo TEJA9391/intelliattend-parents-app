@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../../../Services/permission_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../Controllers/parent_controller.dart';
@@ -9,6 +8,7 @@ import '../Models/parent_models.dart';
 import 'uber_style_bus_map.dart';
 import '../Screens/bus_trip_live_screen.dart';
 import 'google_bus_map_markers.dart';
+import 'pulse_lifecycle_helper.dart';
 
 /// Zomato-style real-time bus tracking card that replaces the Enrolled Student Card
 /// when a student enters the bus and taps their RFID card.
@@ -33,7 +33,7 @@ class ZomatoBusTrackingCard extends StatefulWidget {
 }
 
 class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late AnimationController _pulseController;
   late Animation<double> _pulseAnimation;
 
@@ -52,12 +52,6 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
       vsync: this,
       duration: const Duration(milliseconds: 1600),
     );
-    // Respect reduced-motion accessibility setting: no pulsing when disabled.
-    final reduceMotion = WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.reduceMotion;
-    if (!reduceMotion) {
-      _pulseController.repeat();
-    }
-
     _pulseAnimation = CurvedAnimation(
       parent: _pulseController,
       curve: Curves.easeOutQuad,
@@ -70,10 +64,23 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
 
     _heightAnimation = Tween<double>(begin: _mapHeight, end: _mapHeight)
         .animate(_heightController);
+    WidgetsBinding.instance.addObserver(this);
+    syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
+
+  @override
+  void didUpdateWidget(covariant ZomatoBusTrackingCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pulseController.dispose();
     _heightController.dispose();
     super.dispose();
@@ -125,34 +132,6 @@ class _ZomatoBusTrackingCardState extends State<ZomatoBusTrackingCard>
       _animateToHeight(_kNormalMapHeight);
     } else {
       _animateToHeight(_kMaxMapHeight);
-    }
-  }
-
-  /// Opens the live bus location in Google Maps
-  Future<void> _openInGoogleMaps() async {
-    HapticFeedback.mediumImpact();
-    final allowed = await PermissionService().ensureFeaturePermission(
-      context,
-      AppPermissionType.location,
-      featureName: 'Live Bus Location Map',
-    );
-    if (!allowed || !mounted) return;
-
-    final lat = widget.transit.currentLat;
-    final lng = widget.transit.currentLng;
-    final label = Uri.encodeComponent('${widget.child.name} - School Bus ${widget.transit.busNumber}');
-    final geoUri = Uri.parse('geo:$lat,$lng?q=$lat,$lng($label)');
-    final webUrl = Uri.parse('https://www.google.com/maps/search/?api=1&query=$lat,$lng');
-
-    try {
-      if (await canLaunchUrl(geoUri)) {
-        await launchUrl(geoUri, mode: LaunchMode.externalApplication);
-        return;
-      }
-    } catch (_) {}
-
-    if (await canLaunchUrl(webUrl)) {
-      await launchUrl(webUrl, mode: LaunchMode.externalApplication);
     }
   }
 

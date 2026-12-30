@@ -7,7 +7,7 @@ class ParentDisplayText {
   static String possessive(String rawName, {String fallback = 'Student'}) {
     final name = rawName.trim();
     if (name.isEmpty) return "$fallback's";
-    if (name.endsWith("'s") || name.endsWith("s'")) return '$name';
+    if (name.endsWith("'s") || name.endsWith("s'")) return name;
     return "$name's";
   }
 }

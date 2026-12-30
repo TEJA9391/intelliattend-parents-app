@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import '../Models/parent_models.dart';
 import '../../../../Services/road_route_service.dart';
 import 'google_bus_map_markers.dart';
+import 'pulse_lifecycle_helper.dart';
 
 /// Dark (Mapbox) variant of the live bus map used by the Apple-Fitness-style
 /// trip screen. Reuses road-following + puck logic; only tiles/styling differ.
@@ -37,7 +38,8 @@ class DarkBusMap extends StatefulWidget {
   State<DarkBusMap> createState() => _DarkBusMapState();
 }
 
-class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
+class _DarkBusMapState extends State<DarkBusMap>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final MapController _mapController;
   late final AnimationController _pulseController;
   late final Animation<double> _pulseAnimation;
@@ -80,7 +82,7 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
-    )..repeat();
+    );
     _pulseAnimation =
         CurvedAnimation(parent: _pulseController, curve: Curves.easeOutQuad);
     _moveController = AnimationController(
@@ -100,7 +102,13 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
         } catch (_) {}
       }
     });
+    WidgetsBinding.instance.addObserver(this);
+    syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
   }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
 
   @override
   void didUpdateWidget(covariant DarkBusMap oldWidget) {
@@ -130,10 +138,12 @@ class _DarkBusMapState extends State<DarkBusMap> with TickerProviderStateMixin {
       // No camera auto-follow on updates. Route is fit once in
       // _ensurePlannedRoute; user controls pan/zoom smoothly after that.
     }
+    syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _moveController.dispose();
     // External controller is owned (and disposed) by the parent screen.
     if (widget.mapController == null) _mapController.dispose();

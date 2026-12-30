@@ -296,26 +296,28 @@ class _BusTripLiveScreenState extends State<BusTripLiveScreen> {
                             ),
                           ),
                         ),
-                        // Frosted blur over the map as the header collapses.
-                        if (collapseT > 0 && GlassCard.blurEnabled)
+                        // Smooth alpha veil as the header collapses. A full-map
+                        // BackdropFilter with a scroll-driven sigma forced a GPU
+                        // blur on every scroll frame and caused jank on Android
+                        // and iOS; a gradient veil gives the same soft fade at
+                        // a fraction of the frame cost.
+                        if (collapseT > 0)
                           Positioned.fill(
                             child: IgnorePointer(
-                              child: ClipRect(
-                                child: BackdropFilter(
-                                  filter: ImageFilter.blur(
-                                    sigmaX: 16 * collapseT,
-                                    sigmaY: 16 * collapseT,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      bg.withValues(alpha: 0.72 * collapseT),
+                                      bg.withValues(alpha: 0.45 * collapseT),
+                                    ],
                                   ),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      color: bg.withValues(
-                                          alpha: 0.65 * collapseT),
-                                      border: Border(
-                                        bottom: BorderSide(
-                                          color: Colors.white.withValues(
-                                              alpha: 0.12 * collapseT),
-                                        ),
-                                      ),
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: Colors.white.withValues(
+                                          alpha: 0.12 * collapseT),
                                     ),
                                   ),
                                 ),

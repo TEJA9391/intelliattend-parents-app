@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../Models/parent_models.dart';
 import '../../../../Services/road_route_service.dart';
 import 'google_bus_map_markers.dart';
+import 'pulse_lifecycle_helper.dart';
 
 enum MapTileProvider {
   googleRoadmap,
@@ -46,7 +47,7 @@ class GoogleBusMapWidget extends StatefulWidget {
 }
 
 class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final MapController _internalMapController;
   MapController get _mapController =>
       widget.mapController ?? _internalMapController;
@@ -72,7 +73,7 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
-    )..repeat();
+    );
     _pulseAnimation = CurvedAnimation(
       parent: _pulseController,
       curve: Curves.easeOutQuad,
@@ -86,7 +87,13 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
       _animFromLoc = loc;
       _animToLoc = loc;
     }
+    WidgetsBinding.instance.addObserver(this);
+    syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
   }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
 
   @override
   void didUpdateWidget(covariant GoogleBusMapWidget oldWidget) {
@@ -120,6 +127,7 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
         // the camera (smooth native pinch/pan, no tile churn, no jumps).
       }
     }
+    syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
   }
 
   LatLng? _currentAnimatedBusLoc() {
@@ -135,6 +143,7 @@ class _GoogleBusMapWidgetState extends State<GoogleBusMapWidget>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (widget.mapController == null) {
       _internalMapController.dispose();
     }

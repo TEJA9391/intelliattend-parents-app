@@ -5,6 +5,7 @@ import '../../../../Theme/app_theme.dart';
 import '../Models/parent_models.dart';
 import '../../../../Services/road_route_service.dart';
 import 'google_bus_map_markers.dart';
+import 'pulse_lifecycle_helper.dart';
 
 /// Uber-style animated ride-tracking map used inside the student-on-bus card.
 /// Shows a real Google map background with a crisp route line, an animated
@@ -28,7 +29,7 @@ class UberStyleBusMap extends StatefulWidget {
 }
 
 class _UberStyleBusMapState extends State<UberStyleBusMap>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   late final MapController _mapController;
   late final AnimationController _pulseController;
   late final Animation<double> _pulseAnimation;
@@ -49,7 +50,7 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
-    )..repeat();
+    );
     _pulseAnimation =
         CurvedAnimation(parent: _pulseController, curve: Curves.easeOutQuad);
     _moveController = AnimationController(
@@ -69,7 +70,13 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
         } catch (_) {}
       }
     });
+    WidgetsBinding.instance.addObserver(this);
+    syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
   }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) =>
+      syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
 
   /// Fetches the full origin -> destination road route once per trip so the
   /// mini-map polyline is static (no per-frame OSRM refetch / flicker).
@@ -122,6 +129,7 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
       // No camera auto-follow on updates; fit is done once per trip.
       // User owns the camera for smooth pinch/pan/zoom.
     }
+    syncBusPulse(_pulseController, isOnBus: widget.transit.isOnBus);
   }
 
   LatLng? _currentAnimatedBusLoc() {
@@ -137,6 +145,7 @@ class _UberStyleBusMapState extends State<UberStyleBusMap>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _moveController.dispose();
     _mapController.dispose();
     _pulseController.dispose();

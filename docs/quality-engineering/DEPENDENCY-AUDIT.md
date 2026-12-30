@@ -33,4 +33,4 @@
 
 ## What could NOT be verified
 - **MobSF / OWASP ZAP / dynamic CVE scan** — tools not installed and no authorized target. Marked BLOCKED, not claimed.
-- **On-device runtime smoke test after upgrade** — device `513eca4e` disconnected during builds; re-run once reconnected.
+- **On-device runtime smoke test after upgrade** — ✅ completed on `513eca4e`: booted to login/verification screen with no FATAL EXCEPTION or Firebase initialization errors.

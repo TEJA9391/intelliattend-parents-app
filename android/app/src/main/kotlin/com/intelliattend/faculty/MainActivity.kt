@@ -248,14 +248,17 @@ class MainActivity : FlutterFragmentActivity() {
                 "update" -> {
                     EtaNotification.showOrUpdate(
                         context = this,
-                        title = call.argument<String>("title") ?: "Bus tracking",
-                        statusText = call.argument<String>("statusText") ?: "",
-                        etaLabel = call.argument<String>("etaLabel") ?: "--",
-                        etaSubLabel = call.argument<String>("etaSubLabel") ?: "",
-                        etaCaption = call.argument<String>("etaCaption") ?: "",
-                        progressPercent = call.argument<Int>("progressPercent") ?: 0,
-                        driverName = call.argument<String>("driverName") ?: "Driver",
-                        driverPhone = call.argument<String>("driverPhone") ?: "",
+                        title = safeNotificationText(call.argument<String>("title"), 80)
+                            .ifEmpty { "Bus tracking" },
+                        statusText = safeNotificationText(call.argument<String>("statusText")),
+                        etaLabel = safeNotificationText(call.argument<String>("etaLabel"), 32)
+                            .ifEmpty { "--" },
+                        etaSubLabel = safeNotificationText(call.argument<String>("etaSubLabel")),
+                        etaCaption = safeNotificationText(call.argument<String>("etaCaption")),
+                        progressPercent = (call.argument<Int>("progressPercent") ?: 0).coerceIn(0, 100),
+                        driverName = safeNotificationText(call.argument<String>("driverName"), 80)
+                            .ifEmpty { "Driver" },
+                        driverPhone = safeNotificationText(call.argument<String>("driverPhone"), 32),
                         completed = call.argument<Boolean>("completed") ?: false,
                         isHomeTrip = call.argument<Boolean>("isHomeTrip") ?: false,
                     )
@@ -581,5 +584,16 @@ class MainActivity : FlutterFragmentActivity() {
         return MessageDigest.getInstance("SHA-256")
             .digest(bytes)
             .joinToString("") { "%02x".format(it) }
+    }
+
+    /// Bounds and strips control characters from untrusted notification text
+    /// before it reaches the Android notification UI.
+    private fun safeNotificationText(raw: String?, max: Int = 120): String {
+        return raw?.trim()
+            ?.replace(Regex("[\\p{Cntrl}]+"), " ")
+            ?.replace(Regex("\\s+"), " ")
+            ?.trim()
+            ?.take(max)
+            ?: ""
     }
 }

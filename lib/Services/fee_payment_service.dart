@@ -151,43 +151,6 @@ class FeePaymentService {
     _deepLinkChannel.setMethodCallHandler(null);
   }
 
-  static List<FeeItemRecord> defaultFeesForChild({
-    required String childId,
-    required String program,
-  }) {
-    final bool isJunior = childId == 'child_2' || program.contains('7');
-    final String termFee = isJunior ? '₹28,000' : '₹35,000';
-    return [
-      FeeItemRecord(
-        id: 'term_1_$childId',
-        title: 'Term-1 Tuition Fee',
-        amountLabel: termFee,
-        status: 'PAID',
-        isPaid: true,
-        receiptNo: isJunior ? 'REC-1052' : 'REC-1049',
-        paidDate: '12 Jul 2026',
-        transactionId: isJunior ? 'TXN-IA-105207' : 'TXN-IA-104910',
-      ),
-      FeeItemRecord(
-        id: 'bus_h1_$childId',
-        title: 'School Bus Transport',
-        amountLabel: '₹8,500',
-        status: 'PAID',
-        isPaid: true,
-        receiptNo: isJunior ? 'REC-0819' : 'REC-0812',
-        paidDate: '18 Jul 2026',
-        transactionId: isJunior ? 'TXN-IA-081907' : 'TXN-IA-081210',
-      ),
-      FeeItemRecord(
-        id: 'term_2_$childId',
-        title: 'Term-2 Tuition Fee',
-        amountLabel: termFee,
-        status: 'DUE 15 DEC',
-        isPaid: false,
-      ),
-    ];
-  }
-
   static Future<List<FeeItemRecord>> loadFees({
     required String childId,
     required String program,

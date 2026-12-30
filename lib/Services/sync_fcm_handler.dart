@@ -5,7 +5,6 @@ import 'package:dio/dio.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
@@ -472,8 +471,7 @@ class SyncFcmHandler {
 
     for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('fcm_token', token);
+        await ParentSecureStorage.writeFcmToken(token);
 
         final user = FirebaseAuth.instance.currentUser;
         final hasSession =

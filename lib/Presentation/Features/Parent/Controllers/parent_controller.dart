@@ -2542,8 +2542,7 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
 
     String fcmToken = '';
     try {
-      final prefs = await SharedPreferences.getInstance();
-      fcmToken = prefs.getString('fcm_token') ?? '';
+      fcmToken = await ParentSecureStorage.readFcmToken() ?? '';
     } catch (_) {}
 
     String? authSessionId;

@@ -65,7 +65,7 @@
 			<string>fetch</string>
 		</array>
 		<key>NSFaceIDUsageDescription</key>
-		<string>IntelliAttend Parent uses Face ID to unlock the app and protect your child's attendance, health and transport records.</string>
+		<string>IntelliAttend Parent uses Face ID to confirm sensitive actions such as leave applications, protecting your child's attendance, health and transport records.</string>
 		<key>ITSAppUsesNonExemptEncryption</key>
 		<false/>
 		<key>CFBundleURLTypes</key>

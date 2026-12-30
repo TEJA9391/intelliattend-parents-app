@@ -1,7 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Data/Models/Auth/registration_models.dart';
 import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
@@ -89,8 +88,7 @@ class AuthRepository implements IAuthRepository {
   Future<VerifySessionResponse> verifySession(DeviceInfoPayload deviceInfo) async {
     try {
       final token = await _getIdToken();
-      final prefs = await SharedPreferences.getInstance();
-      final fcmToken = prefs.getString('fcm_token');
+      final fcmToken = await ParentSecureStorage.readFcmToken();
 
       final response = await _apiClient.dio.post(
         '/api/v1/auth/verify-session',

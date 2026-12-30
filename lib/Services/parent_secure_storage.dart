@@ -39,6 +39,7 @@ class ParentSecureStorage {
   static const String _keyLeavePinFailures = 'parent_leave_pin_failures_v1';
   static const String _keyLeavePinLockoutUntil =
       'parent_leave_pin_lockout_until_v1';
+  static const String _keyFcmToken = 'parent_fcm_token_v1';
 
   static String? _cachedAuthSessionId;
 
@@ -431,6 +432,25 @@ class ParentSecureStorage {
     }
   }
 
+  /// Encrypted FCM token with one-time migration from legacy plaintext prefs.
+  static Future<String?> readFcmToken() async {
+    final secure = await _read(_keyFcmToken);
+    if (secure != null && secure.isNotEmpty) return secure;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final legacy = prefs.getString('fcm_token');
+      if (legacy != null && legacy.isNotEmpty) {
+        await _write(_keyFcmToken, legacy);
+        await prefs.remove('fcm_token');
+        return legacy;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<void> writeFcmToken(String? token) =>
+      _write(_keyFcmToken, token?.trim().isEmpty == true ? null : token);
+
   /// Legacy plaintext PIN readback used only for one-time migration to a hash.
   static Future<String?> readLegacyLeaveConfirmPin() => _read(_keyLeaveConfirmPin);
 
@@ -473,6 +493,7 @@ class ParentSecureStorage {
       _keyLeaveConfirmPinV2,
       _keyLeavePinFailures,
       _keyLeavePinLockoutUntil,
+      _keyFcmToken,
       _keyHealthChildIds,
       _keyLinkedChildren,
       _keyVisibleChildIds,

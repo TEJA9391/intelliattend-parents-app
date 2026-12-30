@@ -1664,8 +1664,15 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _childTransits[childId] = transit;
     _syncLiveTransitPolling();
-    _updateBusTripProgressNotification(childId, transit,
-        isInitialRestore: previous == null);
+    final hadActiveLiveTrip = previous != null &&
+        previous.isOnBus &&
+        !previous.isConfirmedArrival;
+    _updateBusTripProgressNotification(
+      childId,
+      transit,
+      isInitialRestore: previous == null,
+      hadActiveLiveTrip: hadActiveLiveTrip,
+    );
 
     if (transit.isOnBus && confirmedEnd) {
       _reachedAutoExitTimers[childId] ??= Timer(
@@ -1769,9 +1776,18 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
 
-        // Keep the Uber-style live notification in sync with every transit update.
-        _updateBusTripProgressNotification(childId, transit,
-            isInitialRestore: previous == null);
+        // Keep the Uber-style live notification in sync with every transit
+        // update, but only announce arrival if a live trip was genuinely
+        // active in this session (never from a cached/stale arrived trip).
+        final hadActiveLiveTrip = previous != null &&
+            previous.isOnBus &&
+            !previous.isConfirmedArrival;
+        _updateBusTripProgressNotification(
+          childId,
+          transit,
+          isInitialRestore: previous == null,
+          hadActiveLiveTrip: hadActiveLiveTrip,
+        );
 
         if (emitLocalPush &&
             SyncFcmHandler.claimTransitNotification(childId, stageKey)) {
@@ -1812,7 +1828,7 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
 
   void _updateBusTripProgressNotification(
       String childId, StudentBusTransit transit,
-      {bool isInitialRestore = false}) {
+      {bool isInitialRestore = false, bool hadActiveLiveTrip = false}) {
     final confirmedEnd =
         transit.isServerStream ? transit.isConfirmedArrival : transit.isReached;
 
@@ -1908,7 +1924,7 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     if (!transit.isOnBus || confirmedEnd) {
       // Only announce "arrived" when a live trip genuinely transitioned to
       // arrived (mid-session). On app-open restore, just stop the notification.
-      if (confirmedEnd && !isInitialRestore) {
+      if (confirmedEnd && !isInitialRestore && hadActiveLiveTrip) {
         EtaNotificationBridge.instance.update(
           title: etaStatus.title,
           statusText: etaStatus.statusText,

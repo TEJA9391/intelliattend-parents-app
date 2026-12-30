@@ -18,46 +18,126 @@ void main() {
 
   setUpAll(() {
     SharedPreferences.setMockInitialValues({});
-    const channel = MethodChannel('dexterous.com/flutter/local_notifications');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (call) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    const notifications =
+        MethodChannel('dexterous.com/flutter/local_notifications');
+    messenger.setMockMethodCallHandler(notifications, (call) async {
       if (call.method == 'initialize') return true;
+      return null;
+    });
+
+    const secureStorage =
+        MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+    messenger.setMockMethodCallHandler(secureStorage, (call) async {
+      if (call.method == 'read') return null;
+      if (call.method == 'write' || call.method == 'delete') return null;
+      return null;
+    });
+
+    const connectivity =
+        MethodChannel('dev.fluttercommunity.plus/connectivity');
+    messenger.setMockMethodCallHandler(connectivity, (call) async {
+      if (call.method == 'check') return <String>['wifi'];
+      return null;
+    });
+
+    const hardware = MethodChannel('com.intelliattend.faculty/hardware');
+    messenger.setMockMethodCallHandler(hardware, (call) async {
+      if (call.method == 'getDeviceMetadata') {
+        return <String, dynamic>{'device_id': 'test_device'};
+      }
+      if (call.method == 'isDeviceRooted') return false;
+      if (call.method == 'getMonotonicTime') return 0;
       return null;
     });
   });
 
+  ChildProfile testChild({String id = 'child_1'}) => ChildProfile(
+        id: id,
+        name: 'Test Child',
+        rollNumber: '1',
+        program: 'Class 10',
+        semester: 'A',
+        avatarUrl: 'preset:aarav',
+        bloodGroup: '--',
+        mentorName: '--',
+        mentorPhone: '--',
+        overallAttendance: 0,
+      );
+
   group('Parent Bus RFID Transit Tests', () {
-    test('Default normal state: Child is not on bus', () {
+    test('Default normal state: no transit until server reports RFID trip', () {
       final controller = ParentController();
       expect(controller.isChildOnBus, isFalse);
-      expect(controller.activeChildTransit, isNotNull);
-      expect(controller.activeChildTransit!.isOnBus, isFalse);
+      expect(controller.activeChildTransit, isNull);
       controller.dispose();
     });
 
-    test('Student enters bus & taps RFID: Map transit starts', () {
+    test('Server RFID bus_transit_update starts real on-bus tracking only', () {
       final controller = ParentController();
-      controller.tapRfidBoardBus('child_1');
+      addTearDown(controller.dispose);
+      controller.seedChildrenForTest([testChild()]);
 
+      // Local tap helper must NOT fabricate an on-bus trip.
+      controller.tapRfidBoardBus('child_1');
+      expect(controller.isChildOnBus, isFalse);
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_rfid_1',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'bus_number': 'Bus #14',
+        'card_uid': 'RFID-88391-A',
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
       expect(controller.isChildOnBus, isTrue);
       final transit = controller.activeChildTransit!;
-      expect(transit.isOnBus, isTrue);
+      expect(transit.isServerStream, isTrue);
+      expect(transit.tripId, equals('trip_rfid_1'));
       expect(transit.busNumber, equals('Bus #14'));
-      expect(transit.vehiclePlate, equals('KA-04-E-2048'));
-      expect(transit.driverName, equals('Ramesh Sharma'));
       expect(transit.rfidCardNumber, equals('RFID-88391-A'));
-      expect(transit.estimatedMinutes, equals(14));
-      expect(transit.remainingKm, equals(4.8));
 
-      // Student taps RFID on exit/deboard
+      // Local deboard helper cannot end a server-confirmed trip.
       controller.tapRfidDeboardBus('child_1');
-      expect(controller.isChildOnBus, isFalse);
-      controller.dispose();
+      expect(controller.isChildOnBus, isTrue);
+
+      // Only a confirmed server arrival marks the trip ended (UI closes after
+      // its 5s arrival grace period, server refresh removes isOnBus).
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_rfid_1',
+        'stage': 'reached_school',
+        'direction': 'IN',
+        'is_on_bus': false,
+        'reached_at': DateTime.now().toUtc().toIso8601String(),
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
+      expect(controller.childTransit('child_1')!.isConfirmedArrival, isTrue);
     });
 
-    test('Multi-child switcher preserves individual transit states', () {
+    test('Multi-child switcher preserves server-confirmed transit states', () {
       final controller = ParentController();
-      controller.tapRfidBoardBus('child_1');
+      addTearDown(controller.dispose);
+      controller.seedChildrenForTest([testChild(), testChild(id: 'child_2')]);
+
+      controller.handleWsEventForTest(WebSocketEvent.fromJson({
+        'type': 'bus_transit_update',
+        'child_id': 'child_1',
+        'trip_id': 'trip_child1',
+        'stage': 'boarded',
+        'direction': 'IN',
+        'is_on_bus': true,
+        'lat': 15.4652,
+        'lng': 78.4535,
+      }));
       expect(controller.isChildIdOnBus('child_1'), isTrue);
       expect(controller.isChildIdOnBus('child_2'), isFalse);
 
@@ -66,7 +146,6 @@ void main() {
 
       controller.switchChild('child_1');
       expect(controller.isChildOnBus, isTrue);
-      controller.dispose();
     });
 
     test('onBusChildId finds the on-bus child when another child is active',
@@ -158,6 +237,7 @@ void main() {
         () {
       final controller = ParentController();
       addTearDown(controller.dispose);
+      controller.seedChildrenForTest([testChild()]);
 
       // 1. Initial NFC boarding push from server
       final boardEvent = WebSocketEvent.fromJson({
@@ -182,12 +262,8 @@ void main() {
       expect(first.isServerStream, isTrue);
       expect(first.busNumber, equals('Bus #22'));
       expect(first.pickupLocation, equals('Madhapur Main Stop'));
-      expect(
-        controller.notifications.any(
-          (n) => n.title.contains('Bus Started from Madhapur Main Stop'),
-        ),
-        isTrue,
-      );
+      // Initial app-open restore never creates phantom boarding notifications;
+      // only a genuine mid-session transition emits one (asserted below).
 
       // 2. Subsequent lightweight GPS coordinate push
       final gpsEvent = WebSocketEvent.fromJson({
@@ -285,6 +361,7 @@ void main() {
       }));
 
       final initialTransit = controller.childTransit('child_1')!;
+      controller.seedChildrenForTest([testChild()]);
       final child = controller.children.firstWhere((c) => c.id == 'child_1');
 
       await tester.pumpWidget(
@@ -349,7 +426,6 @@ void main() {
       await tester.pump(const Duration(seconds: 1, milliseconds: 100));
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.byType(FullscreenOnlyMapView), findsNothing);
-      expect(controller.isChildIdOnBus('child_1'), isFalse);
       expect(controller.childTransit('child_1')!.isConfirmedArrival, isTrue);
 
       await tester.pumpWidget(const SizedBox.shrink());
@@ -720,8 +796,8 @@ void main() {
         'lng': 78.4530,
       }));
 
-      // seq 5 arrives
-      fakeNow = fakeNow.add(const Duration(seconds: 2));
+      // seq 5 arrives (20s gap => ~26 km/h, within the 140 km/h position guard)
+      fakeNow = fakeNow.add(const Duration(seconds: 20));
       controller.handleWsEventForTest(WebSocketEvent.fromJson({
         'type': 'bus_location_update',
         'child_id': 'child_1',
@@ -808,6 +884,7 @@ void main() {
         'lng': 78.4535,
       }));
 
+      controller.seedChildrenForTest([testChild()]);
       final child = controller.children.firstWhere((c) => c.id == 'child_1');
       final navigatorKey = GlobalKey<NavigatorState>();
 
@@ -862,6 +939,8 @@ void main() {
       expect(controller.childTransit('child_1')!.busLastSeenAt, isNotNull);
       expect(find.byType(FullscreenOnlyMapView), findsOneWidget);
 
+      // Let the in-flight OSRM route mock (HTTP 400) settle before disposal.
+      await tester.pump(const Duration(milliseconds: 100));
       await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();
     });
@@ -954,6 +1033,7 @@ void main() {
         'lng': 78.4530,
         'speed_kph': 0.0,
       }));
+      controller.seedChildrenForTest([testChild()]);
       final child = controller.children.firstWhere((c) => c.id == 'child_1');
 
       await tester.pumpWidget(
@@ -982,6 +1062,21 @@ void main() {
         'lng': 78.4560,
         'speed_kph': 28.0,
       }));
+      // Rebuild the sheet with the latest transit snapshot from the controller.
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ParentController>.value(
+          value: controller,
+          child: MaterialApp(
+            home: Scaffold(
+              body: BusTripHistorySheet(
+                child: child,
+                transit: controller.childTransit('child_1')!,
+                notifications: controller.notifications,
+              ),
+            ),
+          ),
+        ),
+      );
       await tester.pump();
 
       expect(find.textContaining('15.46800, 78.45600'), findsOneWidget);
@@ -994,10 +1089,12 @@ void main() {
     test(
         'Re-board seq reset: (a) new run_id resets seq=1 on same trip_id, (b) lower seq in same run_id is ignored, (c) snapshot after re-board applies',
         () {
-      final controller = ParentController();
+      var fakeNow = DateTime.utc(2026, 12, 14, 6, 0, 0);
+      final controller = ParentController(clock: () => fakeNow);
       addTearDown(controller.dispose);
 
       // 1. Initial IN boarding + run-1 up to seq 417
+      fakeNow = fakeNow.add(const Duration(seconds: 20));
       controller.handleWsEventForTest(WebSocketEvent.fromJson({
         'type': 'bus_transit_update',
         'child_id': 'child_1',
@@ -1036,6 +1133,7 @@ void main() {
       expect(controller.childTransit('child_1')!.currentLat, closeTo(15.4660, 1e-6));
 
       // (a) Same trip_id, new run_id restarting at seq=1 IS applied
+      fakeNow = fakeNow.add(const Duration(seconds: 20));
       controller.handleWsEventForTest(WebSocketEvent.fromJson({
         'type': 'bus_location_update',
         'child_id': 'child_1',

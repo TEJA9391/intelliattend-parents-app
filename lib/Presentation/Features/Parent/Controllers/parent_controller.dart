@@ -1329,6 +1329,19 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
   void handleFcmEventForTest(Map<String, dynamic> data) =>
       _handleFcmEvent(data);
 
+  /// Injects test fixture children without seeding any dummy data in builds.
+  @visibleForTesting
+  void seedChildrenForTest(List<ChildProfile> children) {
+    _children
+      ..clear()
+      ..addAll(children);
+    _childrenLoaded = true;
+    if (_activeChildId.isEmpty || !_children.any((c) => c.id == _activeChildId)) {
+      _activeChildId = _children.isNotEmpty ? _children.first.id : '';
+    }
+    notifyListeners();
+  }
+
   Future<void> fetchChildTransit(
     String childId, {
     bool notifyAlert = true,
@@ -1438,6 +1451,7 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     required bool addInboxEntry,
     Map<String, dynamic>? rawPayload,
     bool shouldNotifyListeners = true,
+    bool seqAlreadyValidated = false,
   }) {
     if (_disposed) return;
 
@@ -1491,7 +1505,10 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     }
 
     // Never allow /transit polls or stale snapshots to overwrite newer WS coordinates
-    // within the same trip_id and run_id.
+    // within the same trip_id and run_id. Live WS frames have already passed the
+    // seq check in _handleBusLocationUpdate and advanced _lastLocationSeq, so
+    // skip the duplicate check for them (otherwise every WS frame would be
+    // rejected against its own seq and the bus puck would never move).
     final knownSeq = _lastLocationSeq[childId];
     final sameTripAsPrevious = previous == null ||
         incomingTransit.tripId == null ||
@@ -1500,31 +1517,33 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     final sameRunAsKnown = incomingRunId == null ||
         prevRunId == null ||
         incomingRunId == prevRunId;
-    if (previous != null &&
-        previous.isServerStream &&
-        previous.isOnBus &&
-        sameTripAsPrevious &&
-        sameRunAsKnown &&
-        !isNewInAfterOut &&
-        !incomingTransit.isConfirmedArrival &&
-        incomingTransit.lastSeq != null &&
-        knownSeq != null &&
-        incomingTransit.lastSeq! <= knownSeq) {
-      incomingTransit = incomingTransit.copyWith(
-        currentLat: previous.currentLat,
-        currentLng: previous.currentLng,
-        currentSpeed: previous.currentSpeed,
-        isMoving: previous.isMoving,
-        heading: previous.heading,
-        lastSeq: previous.lastSeq,
-        runId: previous.runId,
-        lastFixReceivedAt: previous.lastFixReceivedAt,
-        updateIntervalMs: previous.updateIntervalMs,
-      );
-    } else if (!incomingTransit.isConfirmedArrival &&
-        incomingTransit.lastSeq != null &&
-        (knownSeq == null || incomingTransit.lastSeq! > knownSeq)) {
-      _lastLocationSeq[childId] = incomingTransit.lastSeq!;
+    if (!seqAlreadyValidated) {
+      if (previous != null &&
+          previous.isServerStream &&
+          previous.isOnBus &&
+          sameTripAsPrevious &&
+          sameRunAsKnown &&
+          !isNewInAfterOut &&
+          !incomingTransit.isConfirmedArrival &&
+          incomingTransit.lastSeq != null &&
+          knownSeq != null &&
+          incomingTransit.lastSeq! <= knownSeq) {
+        incomingTransit = incomingTransit.copyWith(
+          currentLat: previous.currentLat,
+          currentLng: previous.currentLng,
+          currentSpeed: previous.currentSpeed,
+          isMoving: previous.isMoving,
+          heading: previous.heading,
+          lastSeq: previous.lastSeq,
+          runId: previous.runId,
+          lastFixReceivedAt: previous.lastFixReceivedAt,
+          updateIntervalMs: previous.updateIntervalMs,
+        );
+      } else if (!incomingTransit.isConfirmedArrival &&
+          incomingTransit.lastSeq != null &&
+          (knownSeq == null || incomingTransit.lastSeq! > knownSeq)) {
+        _lastLocationSeq[childId] = incomingTransit.lastSeq!;
+      }
     }
 
     // Monotonic position guard (observed on device: bus moving forwards then
@@ -1691,7 +1710,7 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
           : '${transit.boardedAt.millisecondsSinceEpoch ~/ 60000}';
       final dedupKey = '$childId:$tripKey:$stageKey';
 
-      if (!_notifiedTransitStages.contains(dedupKey)) {
+      if (!_notifiedTransitStages.contains(dedupKey) && _children.isNotEmpty) {
         _notifiedTransitStages.add(dedupKey);
         final child = _children.firstWhere(
           (c) => c.id == childId,
@@ -2389,6 +2408,7 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
       emitLocalPush: false,
       addInboxEntry: false,
       rawPayload: rawPayload,
+      seqAlreadyValidated: true,
     );
   }
 

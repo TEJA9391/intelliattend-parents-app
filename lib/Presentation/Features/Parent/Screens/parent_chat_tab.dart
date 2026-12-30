@@ -469,26 +469,48 @@ class _ParentChatTabState extends State<ParentChatTab> {
           ),
           const SizedBox(height: 10),
 
-          // 3. Category Filter Chips (All, Class Teacher, Principal, Timetable Faculty)
-          SizedBox(
-            height: 32,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              physics: const BouncingScrollPhysics(),
+          // 3. Category Filter Chips — exact same pill style as the Notices tab.
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            physics: const BouncingScrollPhysics(),
+            child: Row(
               children: [
-                _buildCategoryChip(
-                    'All (${allConversations.length})', 0, isDark),
+                _buildFilterChip(
+                  context,
+                  label: 'All (${allConversations.length})',
+                  isSelected: _filterCategoryIndex == 0,
+                  onTap: () => setState(() => _filterCategoryIndex = 0),
+                ),
                 const SizedBox(width: 8),
-                _buildCategoryChip('Class Teacher', 1, isDark),
+                _buildFilterChip(
+                  context,
+                  label: 'Class Teacher',
+                  isSelected: _filterCategoryIndex == 1,
+                  icon: Icons.person_outline,
+                  onTap: () => setState(() => _filterCategoryIndex = 1),
+                ),
                 const SizedBox(width: 8),
-                _buildCategoryChip('Principal', 2, isDark),
+                _buildFilterChip(
+                  context,
+                  label: 'Principal',
+                  isSelected: _filterCategoryIndex == 2,
+                  icon: Icons.admin_panel_settings_outlined,
+                  onTap: () => setState(() => _filterCategoryIndex = 2),
+                ),
                 const SizedBox(width: 8),
-                _buildCategoryChip('Teaching Faculty', 3, isDark),
+                _buildFilterChip(
+                  context,
+                  label: 'Teaching Faculty',
+                  isSelected: _filterCategoryIndex == 3,
+                  icon: Icons.school_outlined,
+                  onTap: () => setState(() => _filterCategoryIndex = 3),
+                ),
               ],
             ),
           ),
-          const SizedBox(height: 12),
+
+          const SizedBox(height: 6),
           const Divider(height: 1),
 
           // 4. Conversations List
@@ -808,37 +830,58 @@ class _ParentChatTabState extends State<ParentChatTab> {
     );
   }
 
-  Widget _buildCategoryChip(String label, int index, bool isDark) {
-    final isSelected = _filterCategoryIndex == index;
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        setState(() => _filterCategoryIndex = index);
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? const Color(0xFF2DD4BF).withValues(alpha: 0.18)
-              : (isDark
-                  ? Colors.white.withValues(alpha: 0.05)
-                  : const Color(0xFFF1F5F9)),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
+  /// Same pill style as the Notices tab category chips.
+  Widget _buildFilterChip(
+    BuildContext context, {
+    required String label,
+    required bool isSelected,
+    required VoidCallback onTap,
+    IconData? icon,
+  }) {
+    const activeBg = Color(0xFF2DD4BF);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(20),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
             color: isSelected
-                ? const Color(0xFF2DD4BF)
-                : (isDark ? Colors.white10 : const Color(0xFFE2E8F0)),
+                ? activeBg
+                : (isDark ? const Color(0xFF161616) : const Color(0xFFF1F5F9)),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: isSelected
+                  ? activeBg
+                  : AppTheme.border(context).withValues(alpha: 0.5),
+            ),
           ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            color: isSelected
-                ? const Color(0xFF2DD4BF)
-                : (isDark ? Colors.white70 : const Color(0xFF64748B)),
-            fontSize: 11.5,
-            fontWeight: isSelected ? FontWeight.bold : FontWeight.w600,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(
+                  icon,
+                  size: 13,
+                  color: isSelected
+                      ? Colors.black
+                      : AppTheme.textSecondary(context),
+                ),
+                const SizedBox(width: 5),
+              ],
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
+                  color: isSelected ? Colors.black : AppTheme.text(context),
+                ),
+              ),
+            ],
           ),
         ),
       ),

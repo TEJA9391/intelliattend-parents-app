@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../../../../Services/parent_display_text.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
@@ -202,6 +203,8 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     const primaryColor = Color(0xFF2DD4BF);
+    final medicalIdTitle =
+        "${ParentDisplayText.possessive(widget.child.name)} Medical ID";
 
     return Scaffold(
       backgroundColor: AppTheme.bg(context),
@@ -279,7 +282,7 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${widget.child.name}\'s Medical ID',
+                          medicalIdTitle,
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.bold,

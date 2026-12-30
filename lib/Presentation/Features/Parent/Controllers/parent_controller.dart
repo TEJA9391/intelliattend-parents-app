@@ -19,6 +19,7 @@ import '../../../../Services/notification_service.dart';
 import '../../../../Services/eta_notification_bridge.dart';
 import '../Models/trip_eta_status.dart';
 import '../../../../Services/parent_authorization_guard.dart';
+import '../../../../Services/parent_display_text.dart';
 import '../../../../Services/parent_secure_storage.dart';
 import '../../../../Services/persistence_service.dart';
 import '../../../../Services/screen_protection_service.dart';
@@ -1716,7 +1717,8 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
               '${child.name} safely alighted from $busLabel at $destLabel.';
         } else if (transit.stage == TransitStage.approachingCampus) {
           alertTitle = 'Bus Approaching ${transit.destinationTitle}';
-          alertBody = '${child.name}\'s bus ($busLabel) is nearing $destLabel.';
+          alertBody =
+              '${ParentDisplayText.possessive(child.name)} bus ($busLabel) is nearing $destLabel.';
         } else {
           alertTitle = 'Bus Started from $pickup';
           alertBody =

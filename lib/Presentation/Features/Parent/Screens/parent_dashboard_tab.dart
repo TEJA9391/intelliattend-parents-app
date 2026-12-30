@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:provider/provider.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import '../../../../Services/parent_display_text.dart';
 import '../../../../Services/report_card_pdf_service.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
@@ -671,7 +672,7 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                   border: Border.all(color: AppTheme.border(ctx)),
                 ),
                 child: Text(
-                  'Live bus GPS & route map starts automatically once ${child.name}\'s RFID card is tapped on the Bus NFC device.',
+                  'Live bus GPS & route map starts automatically once ${ParentDisplayText.possessive(child.name)} RFID card is tapped on the Bus NFC device.',
                   style: TextStyle(
                     fontSize: 12.5,
                     height: 1.4,

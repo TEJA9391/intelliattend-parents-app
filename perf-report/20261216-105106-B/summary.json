@@ -1,0 +1,22 @@
+﻿{
+    "scenario":  "B",
+    "minutes":  3,
+    "package":  "com.intelliattend.parent",
+    "device_model":  "23049PCD8I",
+    "captured_at":  "2026-12-16T10:54:20.1431304+05:30",
+    "battery_before_pct":  55,
+    "battery_after_pct":  55,
+    "battery_drop_pct":  0,
+    "pss_mb_min":  181.5,
+    "pss_mb_avg":  228.73,
+    "pss_mb_max":  253.88,
+    "pss_growth_mb_per_h":  -61.2,
+    "gfx_total_frames":  2,
+    "gfx_janky_frames":  1,
+    "gfx_janky_pct":  50,
+    "frame_p50_ms":  150,
+    "frame_p90_ms":  150,
+    "frame_p95_ms":  150,
+    "frame_p99_ms":  150,
+    "notes":  "Battery mAh share / wakelock / radio / network bytes: see batterystats.txt (parse \u0027Statistics since\u0027, wakelock, mobile radio, Network sections)."
+}

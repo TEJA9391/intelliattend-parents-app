@@ -652,6 +652,8 @@ class StudentTransitStop {
   final bool isCompleted;
   final bool isNext;
   final double progressFraction;
+  final double? lat;
+  final double? lng;
 
   const StudentTransitStop({
     required this.stopId,
@@ -660,11 +662,15 @@ class StudentTransitStop {
     this.isCompleted = false,
     this.isNext = false,
     required this.progressFraction,
+    this.lat,
+    this.lng,
   });
 
   StudentTransitStop copyWith({
     bool? isCompleted,
     bool? isNext,
+    double? lat,
+    double? lng,
   }) {
     return StudentTransitStop(
       stopId: stopId,
@@ -673,8 +679,107 @@ class StudentTransitStop {
       isCompleted: isCompleted ?? this.isCompleted,
       isNext: isNext ?? this.isNext,
       progressFraction: progressFraction,
+      lat: lat ?? this.lat,
+      lng: lng ?? this.lng,
     );
   }
+}
+
+double _asDouble(dynamic v, double fallback) {
+  if (v == null) return fallback;
+  if (v is num) return v.toDouble();
+  final s = v.toString().trim();
+  if (s.isEmpty) return fallback;
+  return double.tryParse(s) ?? fallback;
+}
+
+int _asInt(dynamic v, int fallback) {
+  if (v == null) return fallback;
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  final s = v.toString().trim();
+  if (s.isEmpty) return fallback;
+  return int.tryParse(s) ?? fallback;
+}
+
+double? _nullableDouble(dynamic v) {
+  if (v == null) return null;
+  if (v is num) return v.toDouble();
+  final s = v.toString().trim();
+  if (s.isEmpty || s.toLowerCase() == 'null') return null;
+  return double.tryParse(s);
+}
+
+int? _nullableInt(dynamic v) {
+  if (v == null) return null;
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  final s = v.toString().trim();
+  if (s.isEmpty || s.toLowerCase() == 'null') return null;
+  return int.tryParse(s);
+}
+
+List<T>? _nullableList<T>(dynamic v, T Function(dynamic) factory) {
+  if (v == null) return null;
+  if (v is! List) return null;
+  return v.map(factory).toList(growable: false);
+}
+
+/// One per-km split in a bus trip (Apple-Fitness-style).
+class TripSplit {
+  final int km;
+  final double timeSec;
+  final double avgSpeedKph;
+
+  const TripSplit({
+    required this.km,
+    this.timeSec = 0.0,
+    this.avgSpeedKph = 0.0,
+  });
+
+  factory TripSplit.fromJson(dynamic raw) {
+    if (raw is Map) {
+      final km = _asInt(raw['km'] ?? raw['split_km'] ?? raw['index'], 0);
+      return TripSplit(
+        km: km,
+        timeSec: _asDouble(raw['time_sec'] ?? raw['time'] ?? raw['duration_sec'], 0.0),
+        avgSpeedKph: _asDouble(raw['avg_speed_kph'] ?? raw['avg_speed'] ?? raw['speed_kph'], 0.0),
+      );
+    }
+    return const TripSplit(km: 0);
+  }
+
+  Map<String, dynamic> toJson() => {
+        'km': km,
+        'time_sec': timeSec,
+        'avg_speed_kph': avgSpeedKph,
+      };
+}
+
+/// One event in the trip timeline.
+class TripTimelineEvent {
+  final String label;
+  final DateTime? at;
+
+  const TripTimelineEvent({required this.label, this.at});
+
+  factory TripTimelineEvent.fromJson(dynamic raw) {
+    if (raw is Map) {
+      return TripTimelineEvent(
+        label: (raw['label'] ?? raw['event'] ?? raw['title'] ?? '').toString(),
+        at: StudentBusTransit.parseServerDateTime(raw['at'] ?? raw['time'] ?? raw['timestamp']),
+      );
+    }
+    if (raw is String) {
+      return TripTimelineEvent(label: raw);
+    }
+    return const TripTimelineEvent(label: '');
+  }
+
+  Map<String, dynamic> toJson() => {
+        'label': label,
+        'at': at?.toIso8601String(),
+      };
 }
 
 /// Represents real-time bus transit tracking when RFID is scanned on the bus
@@ -703,11 +808,39 @@ class StudentBusTransit {
   final double currentLng;
   final double destLat;
   final double destLng;
+  final double? pickupLat;
+  final double? pickupLng;
+  final String? tripId;
+  final List<List<double>> serverRoutePoints;
   final DateTime? reachedAt;
   final DateTime? deboardedAt;
   final bool isServerStream;
+  final bool isMoving;
   final List<Map<String, dynamic>> recentEvents;
+  final int? lastSeq;
+  final String? runId;
+  final double? heading;
+  final bool busOnline;
+  final DateTime? busLastSeenAt;
+  final DateTime? lastFixReceivedAt;
+  final int updateIntervalMs;
+  final bool hasExplicitBoardedAt;
 
+  // Additive trip-stats (Apple-Fitness-style). Null when the server omits them
+  // (old payloads / older app versions). All nullable.
+  final double? tripTimeSec;
+  final double? elapsedSec;
+  final double? distanceKm;
+  final double? avgSpeedKph;
+  final double? maxSpeedKph;
+  final double? haltedTimeSec;
+  final int? stopsCount;
+  final List<TripSplit>? splits;
+  final List<TripTimelineEvent>? tripTimeline;
+
+  // Additive share-link fields from the server (null on old payloads).
+  final String? shareToken;
+  final String? sharePath;
   const StudentBusTransit({
     required this.childId,
     this.isOnBus = false,
@@ -733,16 +866,54 @@ class StudentBusTransit {
     this.currentLng = 77.6495,
     this.destLat = 12.8452,
     this.destLng = 77.6602,
+    this.pickupLat,
+    this.pickupLng,
+    this.tripId,
+    this.serverRoutePoints = const [],
     this.reachedAt,
     this.deboardedAt,
     this.isServerStream = false,
+    this.isMoving = false,
     this.recentEvents = const [],
+    this.lastSeq,
+    this.runId,
+    this.heading,
+    this.busOnline = true,
+    this.busLastSeenAt,
+    this.lastFixReceivedAt,
+    this.updateIntervalMs = 2000,
+    this.hasExplicitBoardedAt = true,
+    this.tripTimeSec,
+    this.elapsedSec,
+    this.distanceKm,
+    this.avgSpeedKph,
+    this.maxSpeedKph,
+    this.haltedTimeSec,
+    this.stopsCount,
+    this.splits,
+    this.tripTimeline,
+    this.shareToken,
+    this.sharePath,
   });
+
+  /// Parses naive UTC ISO strings as UTC or timezone-aware strings to local time.
+  static DateTime? parseServerDateTime(dynamic raw) {
+    final s = (raw ?? '').toString().trim();
+    if (s.isEmpty) return null;
+    final hasOffset = s.endsWith('Z') ||
+        s.endsWith('z') ||
+        RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(s);
+    final normalized = hasOffset ? s : '${s.replaceFirst(' ', 'T')}Z';
+    return DateTime.tryParse(normalized)?.toLocal() ??
+        DateTime.tryParse(s)?.toLocal();
+  }
 
   factory StudentBusTransit.fromJson(
       String childId, Map<String, dynamic> json) {
     double dbl(dynamic v, double fallback) =>
         v is num ? v.toDouble() : (double.tryParse('$v') ?? fallback);
+    double? optDbl(dynamic v) =>
+        v is num ? v.toDouble() : (v == null ? null : double.tryParse('$v'));
     int integer(dynamic v, int fallback) =>
         v is num ? v.toInt() : (int.tryParse('$v') ?? fallback);
 
@@ -755,7 +926,14 @@ class StudentBusTransit {
         : const <String, dynamic>{};
     final locMap = json['current_location'] is Map
         ? Map<String, dynamic>.from(json['current_location'] as Map)
-        : const <String, dynamic>{};
+        : (json['location'] is Map
+            ? Map<String, dynamic>.from(json['location'] as Map)
+            : const <String, dynamic>{});
+    final pickupLocMap = json['pickup_location'] is Map
+        ? Map<String, dynamic>.from(json['pickup_location'] as Map)
+        : (tripMap['pickup_location'] is Map
+            ? Map<String, dynamic>.from(tripMap['pickup_location'] as Map)
+            : const <String, dynamic>{});
     final destLocMap = json['destination_location'] is Map
         ? Map<String, dynamic>.from(json['destination_location'] as Map)
         : const <String, dynamic>{};
@@ -767,7 +945,9 @@ class StudentBusTransit {
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
 
-    final rawStops = json['stops'] is List ? (json['stops'] as List) : const [];
+    final rawStops = json['stops'] is List
+        ? (json['stops'] as List)
+        : (tripMap['stops'] is List ? (tripMap['stops'] as List) : const []);
     final stops = rawStops
         .whereType<Map>()
         .map((s) => StudentTransitStop(
@@ -782,38 +962,228 @@ class StudentBusTransit {
                   s['current'] == true ||
                   s['is_current'] == true,
               progressFraction: dbl(s['progress_fraction'], 0.0),
+              lat: optDbl(s['lat'] ?? s['latitude']),
+              lng: optDbl(s['lng'] ?? s['lon'] ?? s['longitude']),
             ))
         .toList();
 
-    final rawStage =
-        (json['stage'] ?? json['status'] ?? tripMap['status'] ?? 'in_transit')
+    final rawRoutePoints = json['route_points'] ??
+        json['polyline'] ??
+        json['track'] ??
+        tripMap['route_points'] ??
+        tripMap['polyline'] ??
+        tripMap['track'];
+    final parsedRoutePoints = <List<double>>[];
+    if (rawRoutePoints is List) {
+      for (final point in rawRoutePoints) {
+        double? pLat;
+        double? pLng;
+        if (point is List && point.length >= 2) {
+          pLat = optDbl(point[0]);
+          pLng = optDbl(point[1]);
+        } else if (point is Map) {
+          pLat = optDbl(point['lat'] ?? point['latitude']);
+          pLng = optDbl(point['lng'] ?? point['lon'] ?? point['longitude']);
+        }
+        if (pLat != null &&
+            pLng != null &&
+            (pLat.abs() > 0.0001 || pLng.abs() > 0.0001)) {
+          parsedRoutePoints.add([pLat, pLng]);
+        }
+      }
+    }
+
+    final rawDirection = (json['direction'] ??
+            json['trip_direction'] ??
+            tripMap['direction'] ??
+            '')
+        .toString()
+        .toUpperCase();
+    final rawDestType =
+        (json['destination_type'] ?? tripMap['destination_type'] ?? '')
             .toString()
             .toLowerCase();
+    final destType =
+        (rawDestType == 'home' || (rawDestType.isEmpty && rawDirection == 'OUT'))
+            ? TransitDestinationType.home
+            : TransitDestinationType.school;
+
+    final rawStage = (json['stage'] ??
+            json['status'] ??
+            json['tap_status'] ??
+            tripMap['status'] ??
+            'in_transit')
+        .toString()
+        .toLowerCase();
     final stage = switch (rawStage) {
       'boarded' => TransitStage.boarded,
       'approaching_campus' || 'approaching' => TransitStage.approachingCampus,
       'dropped_at_campus' || 'dropped' => TransitStage.droppedAtCampus,
+      'alighted' => destType == TransitDestinationType.home
+          ? TransitStage.reachedHome
+          : TransitStage.droppedAtCampus,
       'reached_school' => TransitStage.reachedSchool,
       'reached_home' => TransitStage.reachedHome,
       _ => TransitStage.inTransit,
     };
-    final destType =
-        (json['destination_type'] ?? tripMap['destination_type'] ?? 'school')
-                    .toString()
-                    .toLowerCase() ==
-                'home'
-            ? TransitDestinationType.home
-            : TransitDestinationType.school;
 
-    final hasActiveTrip = json['is_on_bus'] == true ||
-        activeTripRaw == true ||
-        (tripMap.isNotEmpty &&
-            tripMap['active'] != false &&
-            tripMap['is_active'] != false) ||
-        rawStage == 'boarded' ||
-        rawStage == 'in_transit' ||
-        rawStage == 'approaching_campus' ||
-        rawStage == 'approaching';
+    final deboardedAt = parseServerDateTime(
+        json['deboarded_at'] ?? tripMap['deboarded_at']);
+    final hasActiveTrip = json['is_on_bus'] is bool
+        ? json['is_on_bus'] as bool
+        : (activeTripRaw == false ||
+                rawStage == 'idle' ||
+                rawStage == 'none' ||
+                rawStage == 'not_on_bus' ||
+                deboardedAt != null)
+            ? false
+            : (activeTripRaw == true ||
+                (tripMap.isNotEmpty &&
+                    tripMap['active'] != false &&
+                    tripMap['is_active'] != false) ||
+                rawStage == 'boarded' ||
+                rawStage == 'in_transit' ||
+                rawStage == 'approaching_campus' ||
+                rawStage == 'approaching' ||
+                rawStage == 'reached_school' ||
+                rawStage == 'reached_home' ||
+                rawStage == 'dropped_at_campus' ||
+                rawStage == 'dropped' ||
+                rawStage == 'alighted');
+
+    final parsedCurrentLat = dbl(
+      json['current_lat'] ??
+          locMap['lat'] ??
+          locMap['latitude'] ??
+          tripMap['current_lat'] ??
+          json['lat'] ??
+          json['latitude'],
+      0.0,
+    );
+    final parsedCurrentLng = dbl(
+      json['current_lng'] ??
+          locMap['lng'] ??
+          locMap['lon'] ??
+          locMap['longitude'] ??
+          tripMap['current_lng'] ??
+          json['lng'] ??
+          json['lon'] ??
+          json['longitude'],
+      0.0,
+    );
+
+    final stopCoords = stops
+        .where((s) =>
+            s.lat != null &&
+            s.lng != null &&
+            (s.lat!.abs() > 0.0001 || s.lng!.abs() > 0.0001))
+        .toList();
+
+    final parsedPickupLat = optDbl(
+          json['pickup_lat'] ??
+              pickupLocMap['lat'] ??
+              pickupLocMap['latitude'] ??
+              json['origin_lat'] ??
+              tripMap['pickup_lat'],
+        ) ??
+        (stopCoords.isNotEmpty ? stopCoords.first.lat : null) ??
+        (parsedRoutePoints.isNotEmpty ? parsedRoutePoints.first[0] : null);
+    final parsedPickupLng = optDbl(
+          json['pickup_lng'] ??
+              pickupLocMap['lng'] ??
+              pickupLocMap['lon'] ??
+              pickupLocMap['longitude'] ??
+              json['origin_lng'] ??
+              tripMap['pickup_lng'],
+        ) ??
+        (stopCoords.isNotEmpty ? stopCoords.first.lng : null) ??
+        (parsedRoutePoints.isNotEmpty ? parsedRoutePoints.first[1] : null);
+
+    var parsedDestLat = dbl(
+      json['dest_lat'] ??
+          destLocMap['lat'] ??
+          destLocMap['latitude'] ??
+          tripMap['dest_lat'],
+      stopCoords.isNotEmpty
+          ? stopCoords.last.lat!
+          : (parsedRoutePoints.length >= 2 ? parsedRoutePoints.last[0] : 0.0),
+    );
+    var parsedDestLng = dbl(
+      json['dest_lng'] ??
+          destLocMap['lng'] ??
+          destLocMap['lon'] ??
+          destLocMap['longitude'] ??
+          tripMap['dest_lng'],
+      stopCoords.isNotEmpty
+          ? stopCoords.last.lng!
+          : (parsedRoutePoints.length >= 2 ? parsedRoutePoints.last[1] : 0.0),
+    );
+
+    // Fallback destination when server doesn't provide one (G4: no route/stops coords).
+    // Test/default coords (Nandyal): home = Vadhan IT present location, campus = Sri Chaitanya School CBSE.
+    const campusLat = 15.4812341; // Sri Chaitanya School CBSE, Nandyal (Railway Station Rd)
+    const campusLng = 78.4746565;
+    const homeLat = 15.46513145; // Vadhan IT / present home-side location
+    const homeLng = 78.45345472;
+    final hasDest = parsedDestLat.abs() > 0.0001 || parsedDestLng.abs() > 0.0001;
+    if (!hasDest) {
+      if (destType == TransitDestinationType.school) {
+        // Boarding from home side -> going to campus.
+        parsedDestLat = campusLat;
+        parsedDestLng = campusLng;
+      } else {
+        // Boarding from campus -> going home.
+        parsedDestLat = homeLat;
+        parsedDestLng = homeLng;
+      }
+    }
+
+    final resolvedCurrentLat = parsedCurrentLat != 0.0
+        ? parsedCurrentLat
+        : (parsedRoutePoints.isNotEmpty
+            ? parsedRoutePoints.last[0]
+            : (parsedPickupLat ?? 0.0));
+    final resolvedCurrentLng = parsedCurrentLng != 0.0
+        ? parsedCurrentLng
+        : (parsedRoutePoints.isNotEmpty
+            ? parsedRoutePoints.last[1]
+            : (parsedPickupLng ?? 0.0));
+
+    final pickupName = pickupLocMap.isNotEmpty
+        ? (pickupLocMap['name'] ??
+                pickupLocMap['label'] ??
+                pickupLocMap['stop_name'] ??
+                '')
+            .toString()
+        : (json['pickup_location'] ??
+                json['pickup_stop'] ??
+                tripMap['pickup_location'] ??
+                '')
+            .toString();
+
+    final rawBoardedAt =
+        json['boarded_at'] ?? json['detected_at_utc'] ?? tripMap['boarded_at'];
+    final parsedBoardedAt = parseServerDateTime(rawBoardedAt);
+    final rawSeq = json['seq'] ?? locMap['seq'];
+    final parsedSeq = rawSeq is num
+        ? rawSeq.toInt()
+        : (rawSeq == null ? null : int.tryParse('$rawSeq'));
+    final rawRunId = (json['run_id'] ?? locMap['run_id'])?.toString().trim();
+    final parsedRunId =
+        (rawRunId != null && rawRunId.isNotEmpty) ? rawRunId : null;
+    final parsedHeading = optDbl(json['heading'] ?? locMap['heading']);
+    final parsedBusLastSeenAt = parseServerDateTime(
+      json['bus_last_seen_at'] ?? json['last_seen_at'],
+    );
+    final parsedFixAt = parseServerDateTime(
+      json['server_received_at'] ??
+          json['recorded_at_utc'] ??
+          locMap['recorded_at'] ??
+          json['bus_last_seen_at'],
+    );
+    final parsedBusOnline = json['bus_online'] is bool
+        ? json['bus_online'] as bool
+        : (json['online'] is bool ? json['online'] as bool : true);
 
     return StudentBusTransit(
       childId: (json['child_id'] ?? json['student_id'] ?? childId).toString(),
@@ -847,16 +1217,15 @@ class StudentBusTransit {
               '8 Yrs Exp')
           .toString(),
       rfidCardNumber: (json['rfid_card_number'] ??
+              json['card_uid'] ??
               busMap['rfid_card_number'] ??
               tripMap['rfid_card_number'] ??
+              tripMap['card_uid'] ??
               '')
           .toString(),
-      boardedAt: DateTime.tryParse(
-              (json['boarded_at'] ?? tripMap['boarded_at'] ?? '').toString()) ??
-          DateTime.now(),
-      pickupLocation:
-          (json['pickup_location'] ?? tripMap['pickup_location'] ?? '')
-              .toString(),
+      boardedAt: parsedBoardedAt ?? DateTime.now(),
+      hasExplicitBoardedAt: parsedBoardedAt != null,
+      pickupLocation: pickupName,
       destinationCampus:
           (json['destination_campus'] ?? tripMap['destination_campus'] ?? '')
               .toString(),
@@ -868,43 +1237,97 @@ class StudentBusTransit {
       ),
       remainingKm: dbl(json['remaining_km'] ?? tripMap['remaining_km'], 0.0),
       currentSpeed: dbl(
-        json['current_speed'] ?? locMap['speed'] ?? busMap['speed'],
+        json['current_speed'] ??
+            json['speed_kph'] ??
+            json['speed'] ??
+            locMap['speed_kph'] ??
+            locMap['speed'] ??
+            busMap['speed_kph'] ??
+            busMap['speed'],
         0.0,
       ),
+      tripTimeSec: _nullableDouble(json['trip_time_sec'] ?? json['trip_time'] ?? tripMap['trip_time_sec']),
+      elapsedSec: _nullableDouble(json['elapsed_sec'] ?? json['elapsed'] ?? tripMap['elapsed_sec']),
+      distanceKm: _nullableDouble(json['distance_km'] ?? json['distance'] ?? tripMap['distance_km']),
+      avgSpeedKph: _nullableDouble(json['avg_speed_kph'] ?? json['avg_speed'] ?? tripMap['avg_speed_kph']),
+      maxSpeedKph: _nullableDouble(json['max_speed_kph'] ?? json['max_speed'] ?? tripMap['max_speed_kph']),
+      haltedTimeSec: _nullableDouble(json['halted_time_sec'] ?? json['halted_time'] ?? tripMap['halted_time_sec']),
+      stopsCount: _nullableInt(json['stops_count'] ?? json['stops'] ?? tripMap['stops_count']),
+      splits: _nullableList(json['splits'] ?? tripMap['splits'], TripSplit.fromJson),
+      tripTimeline: _nullableList(json['trip_timeline'] ?? json['timeline'] ?? tripMap['trip_timeline'], TripTimelineEvent.fromJson),
+      shareToken: (json['share_token'] ?? tripMap['share_token'])?.toString(),
+      sharePath: (json['share_path'] ?? tripMap['share_path'])?.toString(),
       progressFraction:
           dbl(json['progress_fraction'] ?? tripMap['progress_fraction'], 0.0),
       stops: stops,
       stage: stage,
       destinationType: destType,
-      currentLat: dbl(
-        json['current_lat'] ?? locMap['lat'] ?? locMap['latitude'],
-        12.8912,
+      currentLat: resolvedCurrentLat,
+      currentLng: resolvedCurrentLng,
+      destLat: parsedDestLat,
+      destLng: parsedDestLng,
+      pickupLat: parsedPickupLat,
+      pickupLng: parsedPickupLng,
+      tripId: (json['trip_id'] ?? tripMap['trip_id'] ?? tripMap['id'])?.toString(),
+      serverRoutePoints: parsedRoutePoints,
+      reachedAt: parseServerDateTime(
+        json['reached_at'] ?? tripMap['reached_at'],
       ),
-      currentLng: dbl(
-        json['current_lng'] ??
-            locMap['lng'] ??
-            locMap['lon'] ??
-            locMap['longitude'],
-        77.6495,
-      ),
-      destLat: dbl(
-        json['dest_lat'] ?? destLocMap['lat'] ?? destLocMap['latitude'],
-        12.8452,
-      ),
-      destLng: dbl(
-        json['dest_lng'] ??
-            destLocMap['lng'] ??
-            destLocMap['lon'] ??
-            destLocMap['longitude'],
-        77.6602,
-      ),
-      reachedAt: DateTime.tryParse(
-          (json['reached_at'] ?? tripMap['reached_at'] ?? '').toString()),
-      deboardedAt: DateTime.tryParse(
-          (json['deboarded_at'] ?? tripMap['deboarded_at'] ?? '').toString()),
+      deboardedAt: deboardedAt,
       isServerStream: true,
+      isMoving: json['is_moving'] is bool
+          ? json['is_moving'] as bool
+          : dbl(
+                json['current_speed'] ??
+                    json['speed_kph'] ??
+                    json['speed'] ??
+                    locMap['speed_kph'] ??
+                    locMap['speed'] ??
+                    busMap['speed_kph'] ??
+                    busMap['speed'],
+                0.0,
+              ) >=
+              2.0,
       recentEvents: recentEvents,
+      lastSeq: parsedSeq,
+      runId: parsedRunId,
+      heading: parsedHeading,
+      busOnline: parsedBusOnline,
+      busLastSeenAt: parsedBusLastSeenAt,
+      lastFixReceivedAt: parsedFixAt,
     );
+  }
+
+  /// Formats Google Maps-style freshness label:
+  /// - <= 10 s: "Live"
+  /// - 11..60 s: "Updated Xs ago"
+  /// - > 60 s: "Last seen <time>" (muted)
+  static ({String label, bool isMuted}) formatFreshnessLabel({
+    required DateTime? lastFixAt,
+    required DateTime now,
+    bool busOnline = true,
+    DateTime? lastSeenAt,
+  }) {
+    final ref = lastFixAt ?? lastSeenAt;
+    if (ref == null) {
+      return (
+        label: busOnline ? 'Live' : 'Last seen —',
+        isMuted: !busOnline,
+      );
+    }
+    final diffSec = now.difference(ref).inSeconds;
+    final ageSec = diffSec < 0 ? 0 : diffSec;
+    if (ageSec <= 10) {
+      return (label: 'Live', isMuted: false);
+    }
+    if (ageSec <= 60) {
+      return (label: 'Updated ${ageSec}s ago', isMuted: !busOnline);
+    }
+    final local = ref.toLocal();
+    final hour12 = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final min = local.minute.toString().padLeft(2, '0');
+    final suffix = local.hour >= 12 ? 'PM' : 'AM';
+    return (label: 'Last seen $hour12:$min $suffix', isMuted: true);
   }
 
   bool get isReached =>
@@ -912,6 +1335,13 @@ class StudentBusTransit {
       stage == TransitStage.reachedSchool ||
       stage == TransitStage.reachedHome ||
       stage == TransitStage.droppedAtCampus;
+
+  bool get isConfirmedArrival =>
+      reachedAt != null ||
+      deboardedAt != null ||
+      stage == TransitStage.droppedAtCampus ||
+      stage == TransitStage.reachedSchool ||
+      stage == TransitStage.reachedHome;
 
   String get destinationTitle =>
       destinationType == TransitDestinationType.school
@@ -923,31 +1353,84 @@ class StudentBusTransit {
           ? 'REACHED SCHOOL'
           : 'REACHED HOME';
 
+  bool get hasValidGps {
+    final pos = liveBusPosition;
+    return pos.$1.abs() > 0.0001 || pos.$2.abs() > 0.0001;
+  }
+
   List<List<double>> get routePoints {
-    if (destinationType == TransitDestinationType.school) {
-      return const [
-        [12.9121, 77.6446],
-        [12.9080, 77.6480],
-        [12.9176, 77.6238],
-        [12.8750, 77.6410],
-        [12.8550, 77.6530],
-        [12.8452, 77.6602],
-      ];
-    } else {
-      return const [
-        [12.8452, 77.6602],
-        [12.8550, 77.6530],
-        [12.8750, 77.6410],
-        [12.9176, 77.6238],
-        [12.9080, 77.6480],
-        [12.9121, 77.6446],
-      ];
+    if (!isServerStream) {
+      if (destinationType == TransitDestinationType.school) {
+        return const [
+          [12.9121, 77.6446],
+          [12.9080, 77.6480],
+          [12.9176, 77.6238],
+          [12.8750, 77.6410],
+          [12.8550, 77.6530],
+          [12.8452, 77.6602],
+        ];
+      } else {
+        return const [
+          [12.8452, 77.6602],
+          [12.8550, 77.6530],
+          [12.8750, 77.6410],
+          [12.9176, 77.6238],
+          [12.9080, 77.6480],
+          [12.9121, 77.6446],
+        ];
+      }
     }
+
+    if (serverRoutePoints.isNotEmpty) {
+      return serverRoutePoints;
+    }
+
+    final stopPts = stops
+        .where((s) =>
+            s.lat != null &&
+            s.lng != null &&
+            (s.lat!.abs() > 0.0001 || s.lng!.abs() > 0.0001))
+        .map((s) => [s.lat!, s.lng!])
+        .toList();
+    if (stopPts.length >= 2) {
+      return stopPts;
+    }
+
+    final points = <List<double>>[];
+    void addUnique(double? lat, double? lng) {
+      if (lat == null || lng == null) return;
+      if (lat.abs() <= 0.0001 && lng.abs() <= 0.0001) return;
+      if (points.isNotEmpty &&
+          (points.last[0] - lat).abs() < 0.00001 &&
+          (points.last[1] - lng).abs() < 0.00001) {
+        return;
+      }
+      points.add([lat, lng]);
+    }
+
+    addUnique(pickupLat, pickupLng);
+    addUnique(currentLat, currentLng);
+    addUnique(destLat, destLng);
+    return points;
   }
 
   (double, double) get liveBusPosition {
-    if (isServerStream && currentLat != 0.0 && currentLng != 0.0) {
-      return (currentLat, currentLng);
+    if (isServerStream) {
+      if (currentLat.abs() > 0.0001 || currentLng.abs() > 0.0001) {
+        return (currentLat, currentLng);
+      }
+      if (pickupLat != null &&
+          pickupLng != null &&
+          (pickupLat!.abs() > 0.0001 || pickupLng!.abs() > 0.0001)) {
+        return (pickupLat!, pickupLng!);
+      }
+      if (serverRoutePoints.isNotEmpty) {
+        return (serverRoutePoints.last[0], serverRoutePoints.last[1]);
+      }
+      if (destLat.abs() > 0.0001 || destLng.abs() > 0.0001) {
+        return (destLat, destLng);
+      }
+      return (0.0, 0.0);
     }
     final points = routePoints;
     if (points.isEmpty) return (currentLat, currentLng);
@@ -967,6 +1450,8 @@ class StudentBusTransit {
     return (lat, lng);
   }
 
+  bool get isVehicleMoving => !isReached && (isMoving || currentSpeed >= 2.0);
+
   StudentBusTransit copyWith({
     bool? isOnBus,
     int? estimatedMinutes,
@@ -979,12 +1464,40 @@ class StudentBusTransit {
     double? currentLng,
     double? destLat,
     double? destLng,
+    double? pickupLat,
+    double? pickupLng,
+    String? tripId,
+    List<List<double>>? serverRoutePoints,
     DateTime? reachedAt,
     DateTime? deboardedAt,
     List<StudentTransitStop>? stops,
     DateTime? boardedAt,
     String? destinationCampus,
+    String? pickupLocation,
     String? routeName,
+    String? rfidCardNumber,
+    bool? isServerStream,
+    bool? isMoving,
+    List<Map<String, dynamic>>? recentEvents,
+    int? lastSeq,
+    String? runId,
+    double? heading,
+    bool? busOnline,
+    DateTime? busLastSeenAt,
+    DateTime? lastFixReceivedAt,
+    int? updateIntervalMs,
+    bool? hasExplicitBoardedAt,
+    double? tripTimeSec,
+    double? elapsedSec,
+    double? distanceKm,
+    double? avgSpeedKph,
+    double? maxSpeedKph,
+    double? haltedTimeSec,
+    int? stopsCount,
+    List<TripSplit>? splits,
+    List<TripTimelineEvent>? tripTimeline,
+    String? shareToken,
+    String? sharePath,
   }) {
     return StudentBusTransit(
       childId: childId,
@@ -996,9 +1509,9 @@ class StudentBusTransit {
       driverPhone: driverPhone,
       driverRating: driverRating,
       driverExperience: driverExperience,
-      rfidCardNumber: rfidCardNumber,
+      rfidCardNumber: rfidCardNumber ?? this.rfidCardNumber,
       boardedAt: boardedAt ?? this.boardedAt,
-      pickupLocation: pickupLocation,
+      pickupLocation: pickupLocation ?? this.pickupLocation,
       destinationCampus: destinationCampus ?? this.destinationCampus,
       estimatedMinutes: estimatedMinutes ?? this.estimatedMinutes,
       remainingKm: remainingKm ?? this.remainingKm,
@@ -1011,9 +1524,34 @@ class StudentBusTransit {
       currentLng: currentLng ?? this.currentLng,
       destLat: destLat ?? this.destLat,
       destLng: destLng ?? this.destLng,
+      pickupLat: pickupLat ?? this.pickupLat,
+      pickupLng: pickupLng ?? this.pickupLng,
+      tripId: tripId ?? this.tripId,
+      serverRoutePoints: serverRoutePoints ?? this.serverRoutePoints,
       reachedAt: reachedAt ?? this.reachedAt,
       deboardedAt: deboardedAt ?? this.deboardedAt,
-      isServerStream: isServerStream,
+      isServerStream: isServerStream ?? this.isServerStream,
+      isMoving: isMoving ?? this.isMoving,
+      recentEvents: recentEvents ?? this.recentEvents,
+      lastSeq: lastSeq ?? this.lastSeq,
+      runId: runId ?? this.runId,
+      heading: heading ?? this.heading,
+      busOnline: busOnline ?? this.busOnline,
+      busLastSeenAt: busLastSeenAt ?? this.busLastSeenAt,
+      lastFixReceivedAt: lastFixReceivedAt ?? this.lastFixReceivedAt,
+      updateIntervalMs: updateIntervalMs ?? this.updateIntervalMs,
+      hasExplicitBoardedAt: hasExplicitBoardedAt ?? this.hasExplicitBoardedAt,
+      tripTimeSec: tripTimeSec ?? this.tripTimeSec,
+      elapsedSec: elapsedSec ?? this.elapsedSec,
+      distanceKm: distanceKm ?? this.distanceKm,
+      avgSpeedKph: avgSpeedKph ?? this.avgSpeedKph,
+      maxSpeedKph: maxSpeedKph ?? this.maxSpeedKph,
+      haltedTimeSec: haltedTimeSec ?? this.haltedTimeSec,
+      stopsCount: stopsCount ?? this.stopsCount,
+      splits: splits ?? this.splits,
+      tripTimeline: tripTimeline ?? this.tripTimeline,
+      shareToken: shareToken ?? this.shareToken,
+      sharePath: sharePath ?? this.sharePath,
     );
   }
 
@@ -1036,6 +1574,115 @@ class StudentBusTransit {
       case TransitStage.reachedHome:
         return 'Reached Home • Bus Stopped';
     }
+  }
+
+  /// Merges partial server telemetry frames (e.g. incremental GPS updates) with
+  /// the last known trip metadata so route/bus/driver details are preserved and
+  /// live GPS coordinates accumulate into a trailing route polyline.
+  StudentBusTransit mergeWithPrevious(StudentBusTransit previous) {
+    final isNewTrip = tripId != null &&
+        tripId!.isNotEmpty &&
+        previous.tripId != null &&
+        previous.tripId!.isNotEmpty &&
+        tripId != previous.tripId;
+    if (isNewTrip) return this;
+
+    final mergedCurrentLat = (currentLat.abs() > 0.0001)
+        ? currentLat
+        : previous.currentLat;
+    final mergedCurrentLng = (currentLng.abs() > 0.0001)
+        ? currentLng
+        : previous.currentLng;
+
+    final isNewBoardingOnSameTrip =
+        previous.isConfirmedArrival && isOnBus && !isConfirmedArrival;
+    final mergedRoute = serverRoutePoints.isNotEmpty
+        ? List<List<double>>.from(serverRoutePoints)
+        : (isNewBoardingOnSameTrip
+            ? <List<double>>[]
+            : List<List<double>>.from(previous.serverRoutePoints));
+    if (serverRoutePoints.isEmpty &&
+        (mergedCurrentLat.abs() > 0.0001 || mergedCurrentLng.abs() > 0.0001)) {
+      final hasLast = mergedRoute.isNotEmpty;
+      final moved = !hasLast ||
+          (mergedRoute.last[0] - mergedCurrentLat).abs() > 0.00005 ||
+          (mergedRoute.last[1] - mergedCurrentLng).abs() > 0.00005;
+      if (moved) {
+        if (!hasLast &&
+            previous.pickupLat != null &&
+            previous.pickupLng != null &&
+            (previous.pickupLat!.abs() > 0.0001 ||
+                previous.pickupLng!.abs() > 0.0001)) {
+          mergedRoute.add([previous.pickupLat!, previous.pickupLng!]);
+        }
+        mergedRoute.add([mergedCurrentLat, mergedCurrentLng]);
+        if (mergedRoute.length > 400) {
+          mergedRoute.removeRange(0, mergedRoute.length - 400);
+        }
+      }
+    }
+
+    return StudentBusTransit(
+      childId: childId,
+      isOnBus: isOnBus,
+      busNumber: busNumber.isNotEmpty ? busNumber : previous.busNumber,
+      vehiclePlate:
+          vehiclePlate.isNotEmpty ? vehiclePlate : previous.vehiclePlate,
+      routeName: routeName.isNotEmpty ? routeName : previous.routeName,
+      driverName: driverName.isNotEmpty ? driverName : previous.driverName,
+      driverPhone: driverPhone.isNotEmpty ? driverPhone : previous.driverPhone,
+      driverRating:
+          driverRating.isNotEmpty ? driverRating : previous.driverRating,
+      driverExperience: driverExperience.isNotEmpty
+          ? driverExperience
+          : previous.driverExperience,
+      rfidCardNumber:
+          rfidCardNumber.isNotEmpty ? rfidCardNumber : previous.rfidCardNumber,
+      boardedAt: hasExplicitBoardedAt ? boardedAt : previous.boardedAt,
+      hasExplicitBoardedAt:
+          hasExplicitBoardedAt || previous.hasExplicitBoardedAt,
+      pickupLocation:
+          pickupLocation.isNotEmpty ? pickupLocation : previous.pickupLocation,
+      destinationCampus: destinationCampus.isNotEmpty
+          ? destinationCampus
+          : previous.destinationCampus,
+      estimatedMinutes:
+          estimatedMinutes > 0 ? estimatedMinutes : previous.estimatedMinutes,
+      remainingKm: remainingKm > 0 ? remainingKm : previous.remainingKm,
+      currentSpeed: currentSpeed,
+      progressFraction: progressFraction > 0
+          ? progressFraction
+          : previous.progressFraction,
+      stops: stops.isNotEmpty ? stops : previous.stops,
+      stage: stage,
+      destinationType: destinationType,
+      currentLat: mergedCurrentLat,
+      currentLng: mergedCurrentLng,
+      destLat: destLat.abs() > 0.0001 ? destLat : previous.destLat,
+      destLng: destLng.abs() > 0.0001 ? destLng : previous.destLng,
+      pickupLat: pickupLat ?? previous.pickupLat,
+      pickupLng: pickupLng ?? previous.pickupLng,
+      tripId: (tripId?.isNotEmpty == true) ? tripId : previous.tripId,
+      serverRoutePoints: mergedRoute,
+      reachedAt:
+          isNewBoardingOnSameTrip ? null : (reachedAt ?? previous.reachedAt),
+      deboardedAt: isNewBoardingOnSameTrip
+          ? null
+          : (deboardedAt ?? previous.deboardedAt),
+      isServerStream: isServerStream,
+      isMoving: isMoving,
+      recentEvents: recentEvents.isNotEmpty ? recentEvents : previous.recentEvents,
+      lastSeq: lastSeq ?? previous.lastSeq,
+      runId: (runId?.isNotEmpty == true) ? runId : previous.runId,
+      shareToken: shareToken ?? previous.shareToken,
+      sharePath: sharePath ?? previous.sharePath,
+      heading: heading ?? previous.heading,
+      busOnline: busOnline,
+      busLastSeenAt: busLastSeenAt ?? previous.busLastSeenAt,
+      lastFixReceivedAt: lastFixReceivedAt ?? previous.lastFixReceivedAt,
+      updateIntervalMs:
+          updateIntervalMs > 0 ? updateIntervalMs : previous.updateIntervalMs,
+    );
   }
 }
 
@@ -1283,7 +1930,7 @@ class SubjectReportData {
     return SubjectReportData(
       name: (json['name'] ?? '').toString(),
       code: (json['code'] ?? '').toString(),
-      grade: (json['grade'] ?? 'A1').toString(),
+      grade: (json['grade'] ?? '--').toString(),
       totalMarks: parseInt(json['total_marks']),
       maxMarks: parseInt(json['max_marks'], 100),
       summaryDetails: (json['summary_details'] ?? '').toString(),
@@ -1333,12 +1980,12 @@ class ParentReportCard {
         .toList();
 
     return ParentReportCard(
-      termLabel: (json['term_label'] ?? 'Term 1 Assessment').toString(),
+      termLabel: (json['term_label'] ?? 'Report Card').toString(),
       overallPercentage: parseDouble(json['overall_percentage']),
-      overallGrade: (json['overall_grade'] ?? 'A1').toString(),
-      classRank: (json['class_rank'] ?? '—').toString(),
+      overallGrade: (json['overall_grade'] ?? '--').toString(),
+      classRank: (json['class_rank'] ?? '--').toString(),
       attendancePercentage: parseDouble(json['attendance_percentage']),
-      nextExamDate: (json['next_exam_date'] ?? 'TBA').toString(),
+      nextExamDate: (json['next_exam_date'] ?? '--').toString(),
       subjects: parsedSubjects,
     );
   }

@@ -26,6 +26,32 @@ class ParentDetailedAttendanceScreen extends StatelessWidget {
         totalClasses > 0 ? (totalAttended / totalClasses) * 100 : 0.0;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
+    if (controller.isLoading && subjects.isEmpty) {
+      return Scaffold(
+        backgroundColor: AppTheme.bg(context),
+        appBar: AppBar(
+          backgroundColor: AppTheme.surface(context),
+          elevation: 0,
+          surfaceTintColor: Colors.transparent,
+          leading: IconButton(
+            tooltip: 'Back',
+            icon: Icon(Icons.arrow_back_ios_new_rounded,
+                color: AppTheme.text(context), size: 20),
+            onPressed: () => Navigator.pop(context),
+          ),
+          title: Text('Subject-Wise Attendance',
+              style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.bold,
+                  color: AppTheme.text(context))),
+          centerTitle: true,
+        ),
+        body: const Center(
+          child: CircularProgressIndicator(color: AppTheme.accentTeal),
+        ),
+      );
+    }
+
     return Scaffold(
       backgroundColor: AppTheme.bg(context),
       appBar: AppBar(

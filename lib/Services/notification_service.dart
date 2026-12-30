@@ -34,7 +34,8 @@ class AppNotification {
         'isRead': isRead,
       };
 
-  factory AppNotification.fromJson(Map<String, dynamic> json) => AppNotification(
+  factory AppNotification.fromJson(Map<String, dynamic> json) =>
+      AppNotification(
         id: json['id'],
         title: json['title'],
         body: json['body'],
@@ -116,7 +117,8 @@ class NotificationService {
       requestSoundPermission: false,
     );
 
-    const InitializationSettings initializationSettings = InitializationSettings(
+    const InitializationSettings initializationSettings =
+        InitializationSettings(
       android: initializationSettingsAndroid,
       iOS: initializationSettingsIOS,
     );
@@ -133,7 +135,8 @@ class NotificationService {
     await _createChannels();
 
     // Cold start: the app was opened by tapping a notification.
-    final details = await _notificationsPlugin.getNotificationAppLaunchDetails();
+    final details =
+        await _notificationsPlugin.getNotificationAppLaunchDetails();
     if (details?.didNotificationLaunchApp == true) {
       final payload = details?.notificationResponse?.payload;
       if (payload != null && payload.isNotEmpty) {
@@ -149,8 +152,8 @@ class NotificationService {
     await init();
     bool granted = true;
 
-    final androidPlugin = _notificationsPlugin
-        .resolvePlatformSpecificImplementation<
+    final androidPlugin =
+        _notificationsPlugin.resolvePlatformSpecificImplementation<
             AndroidFlutterLocalNotificationsPlugin>();
     if (androidPlugin != null) {
       final res = await androidPlugin.requestNotificationsPermission();
@@ -159,8 +162,8 @@ class NotificationService {
       }
     }
 
-    final iosPlugin = _notificationsPlugin
-        .resolvePlatformSpecificImplementation<
+    final iosPlugin =
+        _notificationsPlugin.resolvePlatformSpecificImplementation<
             IOSFlutterLocalNotificationsPlugin>();
     if (iosPlugin != null) {
       final res = await iosPlugin.requestPermissions(
@@ -198,9 +201,8 @@ class NotificationService {
       enableVibration: true,
     );
 
-    final android = _notificationsPlugin
-        .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin>();
+    final android = _notificationsPlugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
     if (android != null) {
       await android.createNotificationChannel(chatChannel);
       await android.createNotificationChannel(systemChannel);
@@ -214,7 +216,8 @@ class NotificationService {
     final List<dynamic>? stored = box.get('history');
     if (stored != null) {
       history.value = stored
-          .map((item) => AppNotification.fromJson(Map<String, dynamic>.from(item)))
+          .map((item) =>
+              AppNotification.fromJson(Map<String, dynamic>.from(item)))
           .toList();
       _updateUnreadCount();
     }
@@ -222,7 +225,8 @@ class NotificationService {
 
   void _saveToDisk() {
     if (!Hive.isBoxOpen('notifications')) return;
-    Hive.box('notifications').put('history', history.value.map((n) => n.toJson()).toList());
+    Hive.box('notifications')
+        .put('history', history.value.map((n) => n.toJson()).toList());
   }
 
   /// Adds an entry to the in-app notification history feed.
@@ -265,7 +269,8 @@ class NotificationService {
       messages: [Message(message, DateTime.now(), peer)],
     );
 
-    final AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+    final AndroidNotificationDetails androidDetails =
+        AndroidNotificationDetails(
       _chatChannelId,
       'Chat Messages',
       channelDescription: 'New messages from your conversations',
@@ -325,6 +330,11 @@ class NotificationService {
     unreadCountNotifier.value = history.value.where((n) => !n.isRead).length;
   }
 
+  Future<void> cancelBusTripProgressNotification(int id) async {
+    await init();
+    await _notificationsPlugin.cancel(id);
+  }
+
   /// Compatibility wrapper for existing calls.
   Future<void> showNotification({
     int id = 0,
@@ -332,7 +342,8 @@ class NotificationService {
     required String body,
     String? payload,
   }) async {
-    await showSystemNotification(id: id, title: title, body: body, payload: payload);
+    await showSystemNotification(
+        id: id, title: title, body: body, payload: payload);
   }
 
   Future<void> showSystemNotification({
@@ -343,7 +354,8 @@ class NotificationService {
   }) async {
     await init();
 
-    const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
+    const AndroidNotificationDetails androidDetails =
+        AndroidNotificationDetails(
       _systemChannelId,
       'Class Reminders',
       channelDescription: 'Notifications for class starts and announcements',

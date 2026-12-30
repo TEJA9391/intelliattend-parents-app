@@ -1,0 +1,188 @@
+# Validation Report — School Onboarding Templates
+
+Generated 2026-12-16 by `_validate_templates.py` (read-only; no database or server was modified).
+
+**Result: 158 passed, 0 failed** out of 158 checks.
+
+## What was checked
+
+- All 15 expected `.xlsx` files exist, each with a `README` sheet followed by its data sheet.
+- Required columns are present and starred (`*`); the conditionally-required RFID Card UID column is present (unstarred, Bus-mode only).
+- Dropdown validations match the fixed lists used by the Parent App/server (gender, blood group (app fixed-8), relationship (app fixed-4), day, calendar type, transport mode, fee status, grade).
+- Sample-row formats cross-checked against documented validators: phone E.164 (`+91` + 10 digits), email shape, RFID `^[0-9A-F]{4,32}$`, device UID length 4–48, stop coordinates in range, fee amounts numeric, dates stored as dates.
+- Marks `Total Marks` column contains the `=SUM(Internal:External)` formula (sample row direct; entry rows guarded against blank+blank).
+- No workbook contains the bench pairing-secret value (checked as assembled parts so this script itself stores no copy).
+- Freeze panes set below the header row on every data sheet.
+
+## Failed checks
+
+- None.
+
+## What was NOT verified (honest limits)
+
+- **No import was performed.** There is no production bulk importer for these templates (see `GAPS_AND_QUESTIONS.md` G2), so server-side acceptance of real school rows remains unverified until the importer exists and is tested.
+- Dropdowns, number formats and the Total formula are Excel-side aids; the server may still reject values (e.g. cross-file joins, global uniqueness of email/roll/subject-code, K-12 year mapping) — those need importer-level tests with realistic (fake) data.
+- Sample rows use obviously fake data only (`Sample` names, sequential `+91…000x` numbers, `example.com` emails); no real student/parent data was used or tested.
+- Checklist DOCX conversion and Markdown rendering were spot-checked by generation, not by opening in Word/LibreOffice.
+- Admin Panel behaviour (G18) relies on the separate discovery scan and was not re-run for this report.
+
+## Full check log
+
+- PASS: students.xlsx exists
+- PASS: students.xlsx sheets README+data — ['README', 'Students']
+- PASS: students.xlsx README title
+- PASS: students.xlsx header 'Admission Number' starred-required — Admission Number *
+- PASS: students.xlsx header 'Roll Number' starred-required — Roll Number *
+- PASS: students.xlsx header 'Full Name' starred-required — Full Name *
+- PASS: students.xlsx header 'Date of Birth' starred-required — Date of Birth *
+- PASS: students.xlsx header 'Class' starred-required — Class *
+- PASS: students.xlsx header 'Section' starred-required — Section *
+- PASS: students.xlsx header 'Academic Year' starred-required — Academic Year *
+- PASS: students.xlsx freeze panes — A2
+- PASS: students blood group in fixed-8 app list — B+ve
+- PASS: students sample DOB is a date — 2014-05-17 00:00:00
+- PASS: students.xlsx dropdown Gender — "Male,Female,Other"
+- PASS: students.xlsx dropdown Blood Group — "A+ve,A-ve,B+ve,B-ve,O+ve,O-ve,AB+ve,AB-ve"
+- PASS: students.xlsx no bench pairing-secret value
+- PASS: parents_guardians.xlsx exists
+- PASS: parents_guardians.xlsx sheets README+data — ['README', 'ParentsGuardians']
+- PASS: parents_guardians.xlsx README title
+- PASS: parents_guardians.xlsx header 'Parent Full Name' starred-required — Parent Full Name *
+- PASS: parents_guardians.xlsx header 'Relationship' starred-required — Relationship *
+- PASS: parents_guardians.xlsx header 'Mobile Number' starred-required — Mobile Number *
+- PASS: parents_guardians.xlsx freeze panes — A2
+- PASS: parents sample Mobile Number E.164 — +919000000002
+- PASS: parents sample Alternate Mobile E.164 — +919000000003
+- PASS: parents sample Emergency Phone E.164 — +919000000004
+- PASS: parents_guardians.xlsx dropdown Relationship — "Father,Mother,Legal Guardian,Relative / Local Guardian"
+- PASS: parents_guardians.xlsx no bench pairing-secret value
+- PASS: student_parent_links.xlsx exists
+- PASS: student_parent_links.xlsx sheets README+data — ['README', 'StudentParentLinks']
+- PASS: student_parent_links.xlsx README title
+- PASS: student_parent_links.xlsx header 'Student Admission Number' starred-required — Student Admission Number *
+- PASS: student_parent_links.xlsx header 'Student Roll Number' starred-required — Student Roll Number *
+- PASS: student_parent_links.xlsx header 'Parent Mobile Number' starred-required — Parent Mobile Number *
+- PASS: student_parent_links.xlsx header 'Relationship to Student' starred-required — Relationship to Student *
+- PASS: student_parent_links.xlsx freeze panes — A2
+- PASS: student_parent_links.xlsx no bench pairing-secret value
+- PASS: classes_sections.xlsx exists
+- PASS: classes_sections.xlsx sheets README+data — ['README', 'ClassesSections']
+- PASS: classes_sections.xlsx README title
+- PASS: classes_sections.xlsx header 'Class Level' starred-required — Class Level *
+- PASS: classes_sections.xlsx header 'Section' starred-required — Section *
+- PASS: classes_sections.xlsx header 'Academic Year' starred-required — Academic Year *
+- PASS: classes_sections.xlsx freeze panes — A2
+- PASS: classes_sections.xlsx no bench pairing-secret value
+- PASS: subjects.xlsx exists
+- PASS: subjects.xlsx sheets README+data — ['README', 'Subjects']
+- PASS: subjects.xlsx README title
+- PASS: subjects.xlsx header 'Subject Code' starred-required — Subject Code *
+- PASS: subjects.xlsx header 'Subject Name' starred-required — Subject Name *
+- PASS: subjects.xlsx freeze panes — A2
+- PASS: subjects.xlsx no bench pairing-secret value
+- PASS: teachers.xlsx exists
+- PASS: teachers.xlsx sheets README+data — ['README', 'Teachers']
+- PASS: teachers.xlsx README title
+- PASS: teachers.xlsx header 'Full Name' starred-required — Full Name *
+- PASS: teachers.xlsx header 'Email' starred-required — Email *
+- PASS: teachers.xlsx freeze panes — A2
+- PASS: teachers.xlsx no bench pairing-secret value
+- PASS: teacher_class_subject_mapping.xlsx exists
+- PASS: teacher_class_subject_mapping.xlsx sheets README+data — ['README', 'TeacherMapping']
+- PASS: teacher_class_subject_mapping.xlsx README title
+- PASS: teacher_class_subject_mapping.xlsx header 'Teacher Email' starred-required — Teacher Email *
+- PASS: teacher_class_subject_mapping.xlsx header 'Subject Code' starred-required — Subject Code *
+- PASS: teacher_class_subject_mapping.xlsx header 'Class' starred-required — Class *
+- PASS: teacher_class_subject_mapping.xlsx header 'Section' starred-required — Section *
+- PASS: teacher_class_subject_mapping.xlsx header 'Academic Year' starred-required — Academic Year *
+- PASS: teacher_class_subject_mapping.xlsx freeze panes — A2
+- PASS: teacher_class_subject_mapping.xlsx no bench pairing-secret value
+- PASS: timetable.xlsx exists
+- PASS: timetable.xlsx sheets README+data — ['README', 'Timetable']
+- PASS: timetable.xlsx README title
+- PASS: timetable.xlsx header 'Class' starred-required — Class *
+- PASS: timetable.xlsx header 'Section' starred-required — Section *
+- PASS: timetable.xlsx header 'Day' starred-required — Day *
+- PASS: timetable.xlsx header 'Period Number' starred-required — Period Number *
+- PASS: timetable.xlsx header 'Subject Code' starred-required — Subject Code *
+- PASS: timetable.xlsx header 'Start Time' starred-required — Start Time *
+- PASS: timetable.xlsx header 'End Time' starred-required — End Time *
+- PASS: timetable.xlsx freeze panes — A2
+- PASS: timetable.xlsx dropdown Day — "Monday,Tuesday,Wednesday,Thursday,Friday,Saturday"
+- PASS: timetable.xlsx no bench pairing-secret value
+- PASS: exam_schedule.xlsx exists
+- PASS: exam_schedule.xlsx sheets README+data — ['README', 'ExamSchedule']
+- PASS: exam_schedule.xlsx README title
+- PASS: exam_schedule.xlsx header 'Exam Name' starred-required — Exam Name *
+- PASS: exam_schedule.xlsx header 'Class' starred-required — Class *
+- PASS: exam_schedule.xlsx header 'Subject Code' starred-required — Subject Code *
+- PASS: exam_schedule.xlsx header 'Exam Date' starred-required — Exam Date *
+- PASS: exam_schedule.xlsx header 'Max Marks' starred-required — Max Marks *
+- PASS: exam_schedule.xlsx freeze panes — A2
+- PASS: exam_schedule.xlsx no bench pairing-secret value
+- PASS: marks_report_cards.xlsx exists
+- PASS: marks_report_cards.xlsx sheets README+data — ['README', 'MarksReportCards']
+- PASS: marks_report_cards.xlsx README title
+- PASS: marks_report_cards.xlsx header 'Student Admission Number' starred-required — Student Admission Number *
+- PASS: marks_report_cards.xlsx header 'Student Roll Number' starred-required — Student Roll Number *
+- PASS: marks_report_cards.xlsx header 'Exam Name' starred-required — Exam Name *
+- PASS: marks_report_cards.xlsx header 'Subject Code' starred-required — Subject Code *
+- PASS: marks_report_cards.xlsx header 'External Marks' starred-required — External Marks *
+- PASS: marks_report_cards.xlsx freeze panes — A2
+- PASS: marks Total formula row2 — =SUM(F2:G2)
+- PASS: marks Total formula row3 guarded — =IF(AND(F3="",G3=""),"",SUM(F3:G3))
+- PASS: marks_report_cards.xlsx dropdown Grade — "A1,A2,B1,B2,C1,C2,D,E"
+- PASS: marks_report_cards.xlsx no bench pairing-secret value
+- PASS: holidays_calendar.xlsx exists
+- PASS: holidays_calendar.xlsx sheets README+data — ['README', 'HolidaysCalendar']
+- PASS: holidays_calendar.xlsx README title
+- PASS: holidays_calendar.xlsx header 'Date From' starred-required — Date From *
+- PASS: holidays_calendar.xlsx header 'Name' starred-required — Name *
+- PASS: holidays_calendar.xlsx header 'Type' starred-required — Type *
+- PASS: holidays_calendar.xlsx freeze panes — A2
+- PASS: holidays_calendar.xlsx dropdown Type — "Holiday,Working Day,Exam,Event"
+- PASS: holidays_calendar.xlsx no bench pairing-secret value
+- PASS: transport_routes_stops.xlsx exists
+- PASS: transport_routes_stops.xlsx sheets README+data — ['README', 'TransportRoutesStops']
+- PASS: transport_routes_stops.xlsx README title
+- PASS: transport_routes_stops.xlsx header 'Route Number/Name' starred-required — Route Number/Name *
+- PASS: transport_routes_stops.xlsx header 'Stop Sequence' starred-required — Stop Sequence *
+- PASS: transport_routes_stops.xlsx header 'Stop Name' starred-required — Stop Name *
+- PASS: transport_routes_stops.xlsx freeze panes — A2
+- PASS: stops sample lat/lng in range — 15.4652,78.4535
+- PASS: transport_routes_stops.xlsx no bench pairing-secret value
+- PASS: transport_student_mapping.xlsx exists
+- PASS: transport_student_mapping.xlsx sheets README+data — ['README', 'TransportStudentMapping']
+- PASS: transport_student_mapping.xlsx README title
+- PASS: transport_student_mapping.xlsx header 'Student Admission Number' starred-required — Student Admission Number *
+- PASS: transport_student_mapping.xlsx header 'Student Roll Number' starred-required — Student Roll Number *
+- PASS: transport_student_mapping.xlsx header 'Transport Mode' starred-required — Transport Mode *
+- PASS: transport_student_mapping.xlsx header 'RFID Card UID' present (conditional, unstarred)
+- PASS: transport_student_mapping.xlsx freeze panes — A2
+- PASS: transport sample RFID matches ^[0-9A-F]{4,32}$ — 04AA11BB22
+- PASS: transport_student_mapping.xlsx dropdown Transport Mode — "Bus,Day Scholar,Own Vehicle"
+- PASS: transport_student_mapping.xlsx no bench pairing-secret value
+- PASS: buses_drivers.xlsx exists
+- PASS: buses_drivers.xlsx sheets README+data — ['README', 'BusesDrivers']
+- PASS: buses_drivers.xlsx README title
+- PASS: buses_drivers.xlsx header 'Bus Number/Label' starred-required — Bus Number/Label *
+- PASS: buses_drivers.xlsx header 'Device UID' starred-required — Device UID *
+- PASS: buses_drivers.xlsx header 'Driver Name' starred-required — Driver Name *
+- PASS: buses_drivers.xlsx header 'Driver Phone' starred-required — Driver Phone *
+- PASS: buses_drivers.xlsx freeze panes — A2
+- PASS: buses sample Device UID length 4-48 (server login validator) — BUS-NFC-01
+- PASS: buses sample Driver Phone E.164
+- PASS: buses_drivers.xlsx no bench pairing-secret value
+- PASS: fees.xlsx exists
+- PASS: fees.xlsx sheets README+data — ['README', 'Fees']
+- PASS: fees.xlsx README title
+- PASS: fees.xlsx header 'Student Admission Number' starred-required — Student Admission Number *
+- PASS: fees.xlsx header 'Student Roll Number' starred-required — Student Roll Number *
+- PASS: fees.xlsx header 'Fee Head' starred-required — Fee Head *
+- PASS: fees.xlsx header 'Academic Year' starred-required — Academic Year *
+- PASS: fees.xlsx header 'Amount Due (INR)' starred-required — Amount Due (INR) *
+- PASS: fees.xlsx header 'Status' starred-required — Status *
+- PASS: fees.xlsx freeze panes — A2
+- PASS: fees sample Amount Due numeric — 35000
+- PASS: fees.xlsx dropdown Status — "Paid,Partial,Due"
+- PASS: fees.xlsx no bench pairing-secret value

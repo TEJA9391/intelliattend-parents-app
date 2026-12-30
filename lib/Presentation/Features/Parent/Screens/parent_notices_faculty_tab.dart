@@ -101,6 +101,7 @@ class _ParentNoticesFacultyTabState extends State<ParentNoticesFacultyTab> {
                   ),
                   suffixIcon: _searchQuery.isNotEmpty
                       ? IconButton(
+                          tooltip: 'Clear',
                           icon: const Icon(Icons.clear_rounded, size: 16),
                           onPressed: () {
                             _searchController.clear();
@@ -170,7 +171,8 @@ class _ParentNoticesFacultyTabState extends State<ParentNoticesFacultyTab> {
 
           const SizedBox(height: 6),
 
-          // Notices List
+          // Notices List — render immediately from cache/empty state;
+          // server data fills in silently via background refresh.
           Expanded(
             child: filteredNotices.isEmpty
                 ? _buildEmptyState(context)

@@ -13,7 +13,7 @@ class HardwareService {
 
   /// Force clear the cache (called on app resume for security)
   static void clearCache() {
-    debugPrint('📱 HARDWARE: Security Cache Invalidated');
+    if (kDebugMode) debugPrint('📱 HARDWARE: Security Cache Invalidated');
     _cachedSnapshot = null;
     _lastFetchTime = null;
   }
@@ -25,13 +25,13 @@ class HardwareService {
     if (!forceRefresh && _cachedSnapshot != null && _lastFetchTime != null) {
       final diff = DateTime.now().difference(_lastFetchTime!);
       if (diff < _cacheDuration) {
-        debugPrint('📱 HARDWARE: Returning cached snapshot (${diff.inSeconds}s old)');
+        if (kDebugMode) debugPrint('📱 HARDWARE: Returning cached snapshot (${diff.inSeconds}s old)');
         return _cachedSnapshot!;
       }
     }
 
     try {
-      debugPrint('📱 HARDWARE: Fetching fresh device snapshot (Native Bridge)...');
+      if (kDebugMode) debugPrint('📱 HARDWARE: Fetching fresh device snapshot (Native Bridge)...');
       final fingerprint = await _channel.invokeMethod<String>('getDeviceFingerprint') ?? 'unknown';
       final isRooted = await _channel.invokeMethod<bool>('isDeviceRooted') ?? false;
       final metadata = await _channel.invokeMethod<Map>('getDeviceMetadata') ?? {};
@@ -54,7 +54,7 @@ class HardwareService {
       if (nonce != null) {
         integrityToken = await _channel.invokeMethod<String>('getIntegrityToken', {'nonce': nonce});
         if (integrityToken?.startsWith('error_') == true) {
-          debugPrint('HardwareService: Integrity Token Native Error: $integrityToken');
+          if (kDebugMode) debugPrint('HardwareService: Integrity Token Native Error: $integrityToken');
           integrityToken = null;
         }
       }
@@ -86,7 +86,7 @@ class HardwareService {
 
       return newData;
     } catch (e) {
-      debugPrint('HardwareService Error: $e');
+      if (kDebugMode) debugPrint('HardwareService Error: $e');
       return DeviceData(
         deviceId: 'error',
         fingerprint: 'error',
@@ -157,7 +157,7 @@ class HardwareService {
     try {
       return await _channel.invokeMethod<bool>('isAutoTimeEnabled') ?? false;
     } catch (e) {
-      debugPrint('📱 HARDWARE: isAutoTimeEnabled() failed — $e');
+      if (kDebugMode) debugPrint('📱 HARDWARE: isAutoTimeEnabled() failed — $e');
       return false;
     }
   }
@@ -167,7 +167,7 @@ class HardwareService {
     try {
       return await _channel.invokeMethod<bool>('isAutoTimeZoneEnabled') ?? false;
     } catch (e) {
-      debugPrint('📱 HARDWARE: isAutoTimeZoneEnabled() failed — $e');
+      if (kDebugMode) debugPrint('📱 HARDWARE: isAutoTimeZoneEnabled() failed — $e');
       return false;
     }
   }

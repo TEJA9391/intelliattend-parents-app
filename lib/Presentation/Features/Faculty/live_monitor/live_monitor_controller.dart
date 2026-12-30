@@ -152,10 +152,13 @@ class LiveMonitorController extends ChangeNotifier {
       case WsEventType.conversationSync:
       case WsEventType.parentConnected:
       case WsEventType.busTransitUpdate:
+      case WsEventType.busLocationUpdate:
+      case WsEventType.busLinkStatus:
       case WsEventType.gateScanAlert:
       case WsEventType.attendanceAlert:
       case WsEventType.leaveStatusUpdated:
       case WsEventType.parentNotification:
+      case WsEventType.sessionRevoked:
       case WsEventType.unknown:
         break;
     }

@@ -210,7 +210,23 @@ class IntelliAttendApp extends StatelessWidget {
             update: (_, repo, previous) => previous ?? ResourcesController(repo),
           ),
         ],
-        child: IntelliAttendMaterialApp(persistenceFuture: persistenceFuture, firebaseReady: firebaseReady),
+        child: kDebugMode
+            ? Directionality(
+                textDirection: TextDirection.ltr,
+                child: Banner(
+                  message: 'DEBUG BUILD',
+                  location: BannerLocation.topEnd,
+                  color: const Color(0xFFD97706),
+                  child: IntelliAttendMaterialApp(
+                    persistenceFuture: persistenceFuture,
+                    firebaseReady: firebaseReady,
+                  ),
+                ),
+              )
+            : IntelliAttendMaterialApp(
+                persistenceFuture: persistenceFuture,
+                firebaseReady: firebaseReady,
+              ),
       ),
     );
   }

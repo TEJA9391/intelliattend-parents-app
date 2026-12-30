@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../../../../Services/parent_display_text.dart';
 import '../../../../Theme/app_theme.dart';
 import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
@@ -38,6 +39,7 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
 
   bool _isSaving = false;
   bool _isSyncing = false;
+  String? _syncError;
 
   final List<String> _bloodGroupOptions = [
     'A+ve',
@@ -89,13 +91,14 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
 
   Future<void> _syncFromServer() async {
     if (!mounted) return;
-    setState(() => _isSyncing = true);
-    final controller = context.read<ParentController>();
-    await controller.fetchProfileFromServer();
-    if (!mounted) return;
-    final record = controller.healthRecordForChild(widget.child.id);
-    setState(() {
-      _isSyncing = false;
+    setState(() { _isSyncing = true; _syncError = null; });
+    try {
+      final controller = context.read<ParentController>();
+      await controller.fetchProfileFromServer();
+      if (!mounted) return;
+      final record = controller.healthRecordForChild(widget.child.id);
+      setState(() {
+        _isSyncing = false;
       if (_bloodGroup == null && _bloodGroupOptions.contains(record.bloodGroup)) {
         _bloodGroup = record.bloodGroup;
       }
@@ -119,7 +122,15 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
       fillIfEmpty(_doctorNameController, record.primaryDoctorName);
       fillIfEmpty(_doctorPhoneController, record.primaryDoctorPhone);
       fillIfEmpty(_preferredHospitalController, record.preferredHospital);
-    });
+      });
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _isSyncing = false;
+          _syncError = 'Failed to sync health records';
+        });
+      }
+    }
   }
 
   @override
@@ -192,6 +203,8 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     const primaryColor = Color(0xFF2DD4BF);
+    final medicalIdTitle =
+        "${ParentDisplayText.possessive(widget.child.name)} Medical ID";
 
     return Scaffold(
       backgroundColor: AppTheme.bg(context),
@@ -200,6 +213,7 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
         elevation: 0,
         surfaceTintColor: Colors.transparent,
         leading: IconButton(
+          tooltip: 'Back',
           icon: Icon(Icons.arrow_back_ios_new_rounded,
               color: AppTheme.text(context), size: 20),
           onPressed: () => Navigator.pop(context),
@@ -268,7 +282,7 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '${widget.child.name}\'s Medical ID',
+                          medicalIdTitle,
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.bold,
@@ -279,7 +293,9 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
                         Text(
                           _isSyncing
                               ? 'Syncing medical records from school server...'
-                              : 'Provided by school server. Edits saved here sync to official medical records.',
+                              : _syncError != null
+                                  ? _syncError!
+                                  : 'Provided by school server. Edits saved here sync to official medical records.',
                           style: TextStyle(
                             fontSize: 11,
                             color: AppTheme.textSecondary(context),
@@ -636,7 +652,6 @@ class _StudentHealthInfoScreenState extends State<StudentHealthInfoScreen> {
     TextInputType? keyboardType,
     String? Function(String?)? validator,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     const primaryColor = Color(0xFF2DD4BF);
 
     return Column(

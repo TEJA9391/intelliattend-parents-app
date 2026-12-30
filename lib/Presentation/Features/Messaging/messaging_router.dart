@@ -5,18 +5,29 @@ import 'package:intelli_attend_faculty/Data/Repositories/Messaging/messaging_rep
 import 'package:intelli_attend_faculty/Data/Services/message_cache_service.dart';
 import 'package:intelli_attend_faculty/main.dart';
 import 'package:intelli_attend_faculty/Presentation/Features/Messaging/chat_screen.dart';
+import 'package:intelli_attend_faculty/Services/sync_fcm_handler.dart';
 
 /// Opens screens from notification payloads.
 ///
 /// Supported payloads:
 ///   - `chat:<conversationId>` → opens the conversation in the chat screen.
+///   - `bus_transit_update:<studentId>` → opens Home tab and focuses the student bus map.
 class MessagingRouter {
   MessagingRouter._();
 
   static String? _pendingConversationId;
 
-  /// Called when a notification with a `chat:` payload is tapped.
+  /// Called when a notification with a `chat:` or `bus_transit_update:` payload is tapped.
   static void openChatFromPayload(String payload) {
+    if (payload.startsWith('bus_transit_update:') ||
+        payload.startsWith('bus_transit:')) {
+      final idx = payload.indexOf(':');
+      final studentId = idx != -1 ? payload.substring(idx + 1).trim() : '';
+      if (studentId.isNotEmpty) {
+        SyncFcmHandler.notifyTransitTap(studentId);
+      }
+      return;
+    }
     if (!payload.startsWith('chat:')) return;
     final conversationId = payload.substring('chat:'.length).trim();
     if (conversationId.isEmpty) return;

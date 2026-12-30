@@ -6,12 +6,18 @@ class DeviceDetailScreen extends StatelessWidget {
   final String deviceName;
   final String ipAddress;
   final bool isCurrentDevice;
+  final String? osDisplay;
+  final String? location;
+  final VoidCallback? onRevoke;
 
   const DeviceDetailScreen({
     super.key,
     required this.deviceName,
     required this.ipAddress,
     required this.isCurrentDevice,
+    this.osDisplay,
+    this.location,
+    this.onRevoke,
   });
 
   @override
@@ -53,11 +59,17 @@ class DeviceDetailScreen extends StatelessWidget {
               child: Container(
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: AppTheme.accentTeal.withValues(alpha: 0.1),
+                  color: AppTheme.accentTeal.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(8),
                 ),
-                child: const Text("CURRENT DEVICE",
-                    style: TextStyle(color: AppTheme.accentTeal, fontSize: 11, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
+                child: const Text(
+                  'This device',
+                  style: TextStyle(
+                    color: AppTheme.accentTeal,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
               ),
             ),
           ],
@@ -70,12 +82,40 @@ class DeviceDetailScreen extends StatelessWidget {
             ),
             child: Column(
               children: [
-                _buildRow(context, Icons.android_rounded, "Device Name", deviceName),
+                _buildRow(context, Icons.devices_other_rounded, "Device Name", deviceName),
+                if (osDisplay != null && osDisplay!.trim().isNotEmpty) ...[
+                  Divider(height: 1, color: AppTheme.border(context)),
+                  _buildRow(context, Icons.info_outline_rounded, "Platform", osDisplay!),
+                ],
                 Divider(height: 1, color: AppTheme.border(context)),
                 _buildRow(context, Icons.language_rounded, "IP Address", ipAddress.isNotEmpty ? ipAddress : "Not available"),
+                if (location != null && location!.trim().isNotEmpty) ...[
+                  Divider(height: 1, color: AppTheme.border(context)),
+                  _buildRow(context, Icons.location_on_outlined, "Location", location!),
+                ],
               ],
             ),
           ),
+          if (!isCurrentDevice && onRevoke != null) ...[
+            const SizedBox(height: 24),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: onRevoke,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.redAccent,
+                  side: BorderSide(color: Colors.redAccent.withValues(alpha: 0.45), width: 1.5),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  padding: const EdgeInsets.symmetric(vertical: 14),
+                ),
+                icon: const Icon(Icons.logout_rounded, size: 18),
+                label: Text(
+                  'Log out this device',
+                  style: GoogleFonts.inter(fontWeight: FontWeight.bold, fontSize: 14),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

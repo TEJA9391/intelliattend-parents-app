@@ -1337,14 +1337,13 @@ class _ComposeFormState extends State<_ComposeForm> {
 
   Future<void> _pickAttachment() async {
     try {
-      final result = await FilePicker.platform.pickFiles(
-        allowMultiple: true,
+      final result = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'jpg', 'jpeg', 'png'],
       );
-      if (result != null && result.files.isNotEmpty) {
+      if (result.isNotEmpty) {
         setState(() {
-          _attachments.addAll(result.files);
+          _attachments.addAll(result);
         });
       }
     } catch (e) {

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -5,10 +7,11 @@ import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../../Theme/app_theme.dart';
-import '../../../Widgets/app_snack_bar.dart';
 import '../Controllers/parent_controller.dart';
 import '../Models/parent_models.dart';
+import 'google_bus_map_markers.dart';
 import 'google_bus_map_widget.dart';
+import 'bus_trip_history_sheet.dart';
 
 /// Fullscreen Only Map View: When the parent clicks fullscreen,
 /// displays edge-to-edge interactive live Google Map with zoom controls,
@@ -37,6 +40,9 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
   AnimationController? _flyAnimationController;
 
   MapTileProvider _tileProvider = MapTileProvider.googleRoadmap;
+  bool _followBus = true;
+  Timer? _autoExitTimer;
+  bool _scheduledAutoExit = false;
 
   @override
   void initState() {
@@ -56,15 +62,35 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
 
   @override
   void dispose() {
+    _autoExitTimer?.cancel();
     _flyAnimationController?.dispose();
     _pulseController.dispose();
     _mapController.dispose();
     super.dispose();
   }
 
+  void _maybeScheduleAutoExit(StudentBusTransit transit) {
+    final hasConfirmedArrival = transit.isServerStream
+        ? transit.isConfirmedArrival
+        : (transit.isReached ||
+            (!transit.isOnBus && widget.initialTransit.isOnBus));
+    if (!hasConfirmedArrival || _scheduledAutoExit) return;
+    _scheduledAutoExit = true;
+    _autoExitTimer?.cancel();
+    _autoExitTimer = Timer(const Duration(seconds: 5), () {
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    });
+  }
+
   /// Smooth Google Maps-style camera flight and zoom in to the live bus location.
   void _flyToBusLocation(StudentBusTransit transit) {
     HapticFeedback.mediumImpact();
+    if (!_followBus && mounted) {
+      setState(() => _followBus = true);
+    }
+    if (!transit.hasValidGps) return;
 
     final pos = transit.liveBusPosition;
     final target = LatLng(pos.$1, pos.$2);
@@ -137,6 +163,7 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final controller = context.watch<ParentController>();
     final transit = controller.childTransit(widget.child.id) ?? widget.initialTransit;
+    _maybeScheduleAutoExit(transit);
 
     return Scaffold(
       backgroundColor: isDark ? const Color(0xFF050505) : const Color(0xFFF1F5F9),
@@ -151,6 +178,12 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
               initialZoom: 15.0,
               mapController: _mapController,
               tileProvider: _tileProvider,
+              autoFollow: _followBus,
+              onUserPan: () {
+                if (_followBus && mounted) {
+                  setState(() => _followBus = false);
+                }
+              },
             ),
           ),
 
@@ -239,7 +272,7 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
                                     ? (transit.destinationType == TransitDestinationType.school
                                         ? 'REACHED SCHOOL'
                                         : 'REACHED HOME')
-                                    : 'LIVE • ${transit.busNumber}',
+                                    : 'LIVE • ${transit.busNumber}${transit.isServerStream ? ' • ${transit.isVehicleMoving ? 'Moving' : 'Halted'} ${transit.currentSpeed.toStringAsFixed(0)} km/h' : ''}',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w800,
@@ -249,6 +282,16 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            if (transit.isServerStream && !transit.isReached) ...[
+                              const SizedBox(width: 6),
+                              BusFreshnessBadge(
+                                lastFixAt: transit.lastFixReceivedAt,
+                                lastSeenAt: transit.busLastSeenAt,
+                                busOnline: transit.busOnline,
+                                isDark: isDark,
+                                compact: true,
+                              ),
+                            ],
                           ],
                         ),
                       ),
@@ -295,10 +338,22 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
               ),
             ),
 
+          // 3b. GOOGLE MAPS-STYLE LIVE VELOCITY / SPEEDOMETER BADGE
+          if (transit.isServerStream && transit.hasValidGps)
+            Positioned(
+              left: 14,
+              bottom: 140,
+              child: GoogleSpeedometerBadge(
+                speedKph: transit.currentSpeed,
+                isMoving: transit.isVehicleMoving,
+                isDark: isDark,
+              ),
+            ),
+
           // 4. FLOATING GOOGLE MAPS CONTROLS (Layer Switcher, Zoom, Target Recenter, Call Driver)
           Positioned(
             right: 14,
-            bottom: 140, // Safely above bottom card to eliminate all overlaps
+            bottom: 24,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -356,165 +411,81 @@ class _FullscreenOnlyMapViewState extends State<FullscreenOnlyMapView>
                   onTap: () => _flyToBusLocation(transit),
                   tooltip: 'Zoom into Live Bus Location',
                   isDark: isDark,
-                  iconColor: const Color(0xFF2DD4BF),
+                  iconColor: _followBus
+                      ? const Color(0xFF2DD4BF)
+                      : AppTheme.textSecondary(context),
                 ),
-                const SizedBox(height: 8),
-
-                // Call Driver button
-                _buildFloatingButton(
-                  icon: Icons.phone_rounded,
-                  onTap: () => _callDriver(transit.driverPhone),
-                  tooltip: 'Call Driver',
-                  backgroundColor: const Color(0xFF10B981),
-                  iconColor: Colors.white,
-                ),
+                if (transit.driverPhone.trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  // Call Driver button
+                  _buildFloatingButton(
+                    icon: Icons.phone_rounded,
+                    onTap: () => _callDriver(transit.driverPhone),
+                    tooltip: 'Call Driver',
+                    backgroundColor: const Color(0xFF10B981),
+                    iconColor: Colors.white,
+                  ),
+                ],
               ],
             ),
           ),
 
-          // 5. MINIMAL FLOATING BOTTOM CARD (Destination, ETA, & Deboard Button)
+          // 5. GOOGLE MAPS-STYLE TRIP HISTORY / REPORTS PILL
           Positioned(
-            bottom: 16,
             left: 14,
-            right: 14,
+            bottom: 24,
             child: SafeArea(
               top: false,
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: (isDark ? const Color(0xFF18181B) : Colors.white).withValues(alpha: 0.95),
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: transit.isReached
-                        ? const Color(0xFF10B981)
-                        : const Color(0xFF2DD4BF).withValues(alpha: 0.35),
-                    width: transit.isReached ? 1.6 : 1.0,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.22),
-                      blurRadius: 18,
-                      offset: const Offset(0, 5),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    BusTripHistorySheet.show(
+                      context,
+                      child: widget.child,
+                      transit: transit,
+                      notifications: controller.notifications,
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(24),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
                     ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    // Destination & ETA row
-                    Row(
+                    decoration: BoxDecoration(
+                      color: (isDark ? const Color(0xFF18181B) : Colors.white)
+                          .withValues(alpha: 0.95),
+                      borderRadius: BorderRadius.circular(24),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.16),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                transit.destinationTitle,
-                                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              Text(
-                                transit.isReached
-                                    ? 'Bus arrived at ${transit.destinationTitle}'
-                                    : 'ETA ~${transit.estimatedMinutes} mins • ${transit.remainingKm} km away • ${transit.routeName}',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: AppTheme.textSecondary(context),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ],
-                          ),
+                        const Icon(
+                          Icons.timeline_rounded,
+                          size: 18,
+                          color: Color(0xFF1A73E8),
                         ),
                         const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF10B981).withValues(alpha: transit.isReached ? 0.2 : 0.12),
-                            borderRadius: BorderRadius.circular(7),
-                          ),
-                          child: Text(
-                            transit.isReached ? 'STOPPED' : 'ON TIME',
-                            style: const TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF10B981),
-                            ),
+                        Text(
+                          'Trip History',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.text(context),
                           ),
                         ),
                       ],
                     ),
-
-                    const SizedBox(height: 9),
-
-                    // Deboard / Exit Button
-                    GestureDetector(
-                      onTap: () {
-                        Navigator.of(context).pop();
-                        widget.onDeboardTap();
-                      },
-                      child: Container(
-                        width: double.infinity,
-                        padding: EdgeInsets.symmetric(
-                          vertical: transit.isReached ? 11 : 8,
-                          horizontal: 10,
-                        ),
-                        decoration: BoxDecoration(
-                          color: transit.isReached
-                              ? const Color(0xFF2DD4BF)
-                              : AppTheme.surface(context),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: transit.isReached
-                                ? const Color(0xFF2DD4BF)
-                                : AppTheme.border(context),
-                            width: transit.isReached ? 1.4 : 1.0,
-                          ),
-                          boxShadow: transit.isReached
-                              ? [
-                                  BoxShadow(
-                                    color: const Color(0xFF10B981).withValues(alpha: 0.35),
-                                    blurRadius: 10,
-                                    offset: const Offset(0, 3),
-                                  ),
-                                ]
-                              : null,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.nfc_rounded,
-                              size: transit.isReached ? 16 : 14,
-                              color: transit.isReached
-                                  ? const Color(0xFF34D399)
-                                  : const Color(0xFF2DD4BF),
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                transit.isReached
-                                    ? '📱 Tap Pass on Bus Reader to Exit & Stop Map'
-                                    : '📱 Tap Pass on Bus to Deboard',
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: transit.isReached
-                                      ? Colors.white
-                                      : AppTheme.text(context),
-                                ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),

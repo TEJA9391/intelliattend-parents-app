@@ -88,6 +88,7 @@ ${widget.notice.fullContent}
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
+          tooltip: 'Back',
           icon: Icon(
             Icons.arrow_back_ios_new_rounded,
             size: 20,

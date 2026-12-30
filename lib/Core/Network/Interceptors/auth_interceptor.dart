@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:intelli_attend_faculty/Core/Services/force_logout_service.dart';
+import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
 import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
 import 'package:intelli_attend_faculty/main.dart';
 
@@ -28,54 +29,85 @@ class AuthInterceptor extends Interceptor {
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
     try {
-      // Preserve the freshly minted token when replaying a 401-retried request.
-      if (options.extra['_auth_retried'] == true &&
-          options.headers['Authorization'] != null) {
-        return handler.next(options);
-      }
-
-      final user = FirebaseAuth.instance.currentUser;
       String? token;
 
-      if (user != null) {
-        try {
-          token = await user.getIdToken();
+      // Preserve the freshly minted token when replaying a 401-retried request.
+      final existingAuth = options.headers['Authorization']?.toString();
+      if (options.extra['_auth_retried'] == true &&
+          existingAuth != null &&
+          existingAuth.isNotEmpty) {
+        token = existingAuth;
+      } else {
+        final user = FirebaseAuth.instance.currentUser;
 
-          if (token == null) {
-            token = await user.getIdToken(true);
-          }
-        } on FirebaseAuthException catch (e) {
-          if (kDebugMode) {
-            debugPrint('[Auth] FirebaseAuthException: ${e.code}');
-          }
-          if (e.code == 'user-token-expired' || e.code == 'invalid-credential') {
-            try {
+        if (user != null) {
+          try {
+            token = await user.getIdToken();
+
+            if (token == null) {
               token = await user.getIdToken(true);
-            } catch (_) {}
+            }
+          } on FirebaseAuthException catch (e) {
+            if (kDebugMode) {
+              debugPrint('[Auth] FirebaseAuthException: ${e.code}');
+            }
+            if (e.code == 'user-token-expired' || e.code == 'invalid-credential') {
+              try {
+                token = await user.getIdToken(true);
+              } catch (_) {}
+            }
+          } catch (e) {
+            if (kDebugMode) debugPrint('[Auth] Error: $e');
           }
-        } catch (e) {
-          if (kDebugMode) debugPrint('[Auth] Error: $e');
+        }
+
+        // Fall back to the server-issued parent session token when available.
+        if (token == null || token.isEmpty) {
+          try {
+            token = await ParentSecureStorage.getSessionToken();
+          } catch (_) {}
+        }
+
+        if (token != null && token.isNotEmpty) {
+          options.headers['Authorization'] = 'Bearer $token';
+          if (kDebugMode) {
+            debugPrint('[Auth] Token attached (${options.path})');
+          }
         }
       }
 
-      // Fall back to the server-issued parent session token when available.
-      if (token == null || token.isEmpty) {
-        try {
-          token = await ParentSecureStorage.getSessionToken();
-        } catch (_) {}
-      }
-
-      if (token != null && token.isNotEmpty) {
-        options.headers['Authorization'] = 'Bearer $token';
-        if (kDebugMode) {
-          debugPrint('[Auth] Token attached (${options.path})');
-        }
-      }
+      await _attachSessionHeaders(
+        options,
+        hasAuthToken: token != null && token.isNotEmpty,
+      );
     } catch (e) {
       if (kDebugMode) debugPrint('[Auth] Global Error: $e');
     }
 
     return handler.next(options);
+  }
+
+  Future<void> _attachSessionHeaders(
+    RequestOptions options, {
+    required bool hasAuthToken,
+  }) async {
+    try {
+      final snapshot = await HardwareService.getDeviceSnapshot();
+      if (snapshot.deviceId.isNotEmpty &&
+          snapshot.deviceId != 'error' &&
+          snapshot.deviceId != 'unknown') {
+        options.headers['X-Device-ID'] = snapshot.deviceId;
+      }
+    } catch (_) {}
+
+    if (hasAuthToken) {
+      try {
+        final authSessionId = await ParentSecureStorage.getAuthSessionId();
+        if (authSessionId != null && authSessionId.isNotEmpty) {
+          options.headers['X-Session-ID'] = authSessionId;
+        }
+      } catch (_) {}
+    }
   }
 
   Future<String?> _refreshIdTokenCoalesced(User user) {
@@ -97,6 +129,17 @@ class AuthInterceptor extends Interceptor {
     final statusCode = err.response?.statusCode;
 
     if (statusCode == 401) {
+      final errorCode = _extractErrorCode(err);
+      if (errorCode == 'SESSION_REVOKED') {
+        unawaited(
+          ForceLogoutService().execute(
+            reason: ForceLogoutReason.sessionRevoked,
+            message: 'This device was signed out from another device',
+          ),
+        );
+        return handler.next(err);
+      }
+
       if (err.requestOptions.extra['_auth_retried'] == true) {
         return handler.next(err);
       }
@@ -217,10 +260,18 @@ class AuthInterceptor extends Interceptor {
     try {
       final data = err.response?.data;
       if (data is Map) {
-        return (data['error_code'] ?? data['code'] ?? '')
+        final direct = (data['error_code'] ?? data['code'] ?? '')
             .toString()
             .trim()
             .toUpperCase();
+        if (direct.isNotEmpty) return direct;
+        final detail = data['detail'];
+        if (detail is Map) {
+          return (detail['error_code'] ?? detail['code'] ?? '')
+              .toString()
+              .trim()
+              .toUpperCase();
+        }
       }
     } catch (_) {}
     return '';

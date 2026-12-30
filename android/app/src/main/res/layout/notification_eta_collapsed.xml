@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_eta_card"
+    android:orientation="vertical"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp"
+    android:paddingTop="7dp"
+    android:paddingBottom="7dp">
+
+    <TextView
+        android:id="@+id/eta_collapsed_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Bus is on the way"
+        android:textColor="#FFFFFF"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <TextView
+        android:id="@+id/eta_collapsed_subtitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text="Bus #14 · Campus"
+        android:textColor="#B5B5B5"
+        android:textSize="11sp"
+        android:maxLines="1"
+        android:ellipsize="end" />
+
+    <ImageView
+        android:id="@+id/eta_progress_image"
+        android:layout_width="match_parent"
+        android:layout_height="12dp"
+        android:layout_marginTop="7dp"
+        android:scaleType="fitXY"
+        android:contentDescription="Trip progress" />
+</LinearLayout>

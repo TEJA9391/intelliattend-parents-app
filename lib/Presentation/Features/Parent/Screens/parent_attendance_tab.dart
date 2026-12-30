@@ -29,6 +29,8 @@ class ParentAttendanceTab extends StatelessWidget {
         totalClasses > 0 ? (totalAttended / totalClasses) * 100 : 0.0;
     final bool isDark = Theme.of(context).brightness == Brightness.dark;
 
+    // Never blank the whole screen while loading — render the page (AppBar
+    // and cards) immediately with honest empty values; data fills in async.
     return Scaffold(
       backgroundColor: AppTheme.bg(context),
       appBar: AppBar(
@@ -64,6 +66,18 @@ class ParentAttendanceTab extends StatelessWidget {
         children: [
           const ChildSwitcherBar(),
 
+          // Small inline loading bar — never replaces the whole page.
+          if (controller.isLoading && subjects.isEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+              child: LinearProgressIndicator(
+                minHeight: 3,
+                backgroundColor: AppTheme.accentTeal.withValues(alpha: 0.12),
+                valueColor:
+                    const AlwaysStoppedAnimation<Color>(AppTheme.accentTeal),
+              ),
+            ),
+
           // 1. Attendance Overview Card with button to open full Subject Attendance
           _buildAttendanceOverviewCard(
             context,
@@ -88,7 +102,7 @@ class ParentAttendanceTab extends StatelessWidget {
   }
 
   // ==========================================
-  // 1. ATTENDANCE OVERVIEW CARD WITH BUTTON
+  // 1. ATTENDANCE OVERVIEW CARD (tap to open subject-wise)
   // ==========================================
   Widget _buildAttendanceOverviewCard(
     BuildContext context, {
@@ -112,197 +126,14 @@ class ParentAttendanceTab extends StatelessWidget {
             : 'On 75% boundary. Regular attendance advised.')
         : 'Needs next $classesNeeded classes to reach 75% target.';
 
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: AppTheme.card(context),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(
-          color: const Color(0xFF2DD4BF).withValues(alpha: isDark ? 0.4 : 0.25),
-          width: 1.2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.05),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF2DD4BF).withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(
-                      Icons.pie_chart_rounded,
-                      color: Color(0xFF2DD4BF),
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Class Attendance',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.text(context),
-                        ),
-                      ),
-                      Text(
-                        'Minimum Required: 75%',
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: AppTheme.textSecondary(context),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
-                decoration: BoxDecoration(
-                  color: isEligible
-                      ? const Color(0xFF10B981).withValues(alpha: 0.15)
-                      : const Color(0xFFEF4444).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: isEligible
-                            ? const Color(0xFF10B981)
-                            : const Color(0xFFEF4444),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Text(
-                      isEligible ? 'Eligible' : 'Low Attendance',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.bold,
-                        color: isEligible
-                            ? const Color(0xFF10B981)
-                            : const Color(0xFFEF4444),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Container(
-                width: 68,
-                height: 68,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: isDark
-                      ? const Color(0xFF2DD4BF).withValues(alpha: 0.12)
-                      : const Color(0xFFF0FDFA),
-                  border: Border.all(
-                    color: const Color(0xFF2DD4BF),
-                    width: 3.5,
-                  ),
-                ),
-                child: Center(
-                  child: Text(
-                    '${percentage.toStringAsFixed(1)}%',
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w900,
-                      color: isDark
-                          ? const Color(0xFF2DD4BF)
-                          : const Color(0xFF0F766E),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Attended: $totalAttended / $totalClasses classes',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.text(context),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      marginText,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        height: 1.3,
-                        color: AppTheme.textSecondary(context),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            height: 44,
-            child: ElevatedButton.icon(
-              onPressed: () {
-                HapticFeedback.lightImpact();
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => ChangeNotifierProvider<ParentController>.value(
-                      value: controller,
-                      child: const ParentDetailedAttendanceScreen(),
-                    ),
-                  ),
-                );
-              },
-              icon: const Icon(Icons.analytics_rounded, size: 18),
-              label: const Text(
-                'View Subject-Wise Attendance & Logs',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2DD4BF),
-                foregroundColor: Colors.black,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+    return _AttendanceOverviewCard(
+      controller: controller,
+      totalAttended: totalAttended,
+      totalClasses: totalClasses,
+      percentage: percentage,
+      isDark: isDark,
+      isEligible: isEligible,
+      marginText: marginText,
     );
   }
 
@@ -312,15 +143,28 @@ class ParentAttendanceTab extends StatelessWidget {
   Widget _buildAcademicGradesCard(BuildContext context,
       ParentController controller, ChildProfile child, bool isDark) {
     final serverCard = controller.reportCardForChild(child.id);
-    final bool isJunior = child.id == 'child_2' || child.program.contains('7');
-    final String avgScore = serverCard != null && serverCard.overallPercentage > 0
-        ? '${serverCard.overallPercentage.toStringAsFixed(1)}%'
-        : (isJunior ? '93.4%' : '92.5%');
-    final String classRank = serverCard?.classRank ??
-        (isJunior ? '2nd / 42' : '3rd / 45');
-    final String overallGrade = serverCard?.overallGrade ?? 'A1';
-    final String termLabel = serverCard?.termLabel ?? 'Term-1 Assessment';
-    final String nextExam = serverCard?.nextExamDate ?? '10 Dec';
+    // No fabricated academic data: show honest placeholders when server has
+    // no report card for this child.
+    final String avgScore =
+        serverCard != null && serverCard.overallPercentage > 0
+            ? '${serverCard.overallPercentage.toStringAsFixed(1)}%'
+            : '--';
+    final String classRank =
+        (serverCard?.classRank != null && serverCard!.classRank!.isNotEmpty)
+            ? serverCard.classRank!
+            : '--';
+    final String overallGrade =
+        (serverCard?.overallGrade != null && serverCard!.overallGrade!.isNotEmpty)
+            ? serverCard.overallGrade!
+            : '--';
+    final String termLabel =
+        (serverCard?.termLabel != null && serverCard!.termLabel!.isNotEmpty)
+            ? serverCard.termLabel!
+            : 'Report Card';
+    final String nextExam =
+        (serverCard?.nextExamDate != null && serverCard!.nextExamDate!.isNotEmpty)
+            ? serverCard.nextExamDate!
+            : '--';
 
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -496,7 +340,6 @@ class ParentAttendanceTab extends StatelessWidget {
       ),
     );
   }
-
 }
 
 // ==========================================
@@ -520,17 +363,14 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
   late List<FeeItemRecord> _fees;
   String? _downloadingFeeId;
   FeeItemRecord? _pendingPaymentFee;
-  FeeItemRecord? _latestDownloadedFee;
   bool _verifyingReturn = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _fees = FeePaymentService.defaultFeesForChild(
-      childId: widget.child.id,
-      program: widget.child.program,
-    );
+    // No fabricated fees: start empty and fill from server/cache only.
+    _fees = <FeeItemRecord>[];
     FeePaymentService.registerDeepLinkListener(_handlePaymentCallbackUri);
     _loadChildFees();
   }
@@ -539,11 +379,7 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
   void didUpdateWidget(covariant _SchoolFeesCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.child.id != widget.child.id) {
-      _fees = FeePaymentService.defaultFeesForChild(
-        childId: widget.child.id,
-        program: widget.child.program,
-      );
-      _latestDownloadedFee = null;
+      _fees = <FeeItemRecord>[];
       _loadChildFees();
     }
   }
@@ -551,6 +387,7 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    FeePaymentService.unregisterDeepLinkListener();
     super.dispose();
   }
 
@@ -581,7 +418,8 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
     final targetId = uri.queryParameters['fee_id'];
 
     final FeeItemRecord? targetFee = _fees.cast<FeeItemRecord?>().firstWhere(
-          (f) => f != null && !f.isPaid && (targetId == null || f.id == targetId),
+          (f) =>
+              f != null && !f.isPaid && (targetId == null || f.id == targetId),
           orElse: () => _pendingPaymentFee,
         );
 
@@ -712,11 +550,13 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
     FeeItemRecord fee, {
     bool openImmediately = false,
   }) async {
+    if (_downloadingFeeId != null) return;
     HapticFeedback.lightImpact();
     setState(() => _downloadingFeeId = fee.id);
 
     try {
       final path = await FeePaymentService.downloadReceiptPdf(
+        childId: widget.child.id,
         childName: widget.child.name,
         rollNumber: widget.child.rollNumber,
         className: '${widget.child.program} (${widget.child.semester})',
@@ -728,193 +568,25 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
       if (!mounted) return;
       setState(() {
         _downloadingFeeId = null;
-        _latestDownloadedFee = updatedFee;
         _fees = _fees.map((f) => f.id == fee.id ? updatedFee : f).toList();
       });
       await FeePaymentService.saveFees(widget.child.id, _fees);
 
       if (!mounted) return;
-      AppSnackBar.showSuccess(
-        context,
-        'Receipt #${updatedFee.receiptNo ?? 'PDF'} downloaded',
-        icon: Icons.download_done_rounded,
+      await FeePaymentService.openOrShareReceiptFile(
+        filePath: path,
+        childName: widget.child.name,
+        rollNumber: widget.child.rollNumber,
+        className: '${widget.child.program} (${widget.child.semester})',
+        fee: updatedFee,
+        parentName: widget.parentName,
       );
-
-      if (openImmediately) {
-        await FeePaymentService.openOrShareReceiptFile(
-          filePath: path,
-          childName: widget.child.name,
-          rollNumber: widget.child.rollNumber,
-          className: '${widget.child.program} (${widget.child.semester})',
-          fee: updatedFee,
-          parentName: widget.parentName,
-        );
-      } else {
-        _showDownloadedReceiptSheet(updatedFee, path);
-      }
-    } catch (e) {
+    } catch (_) {
       if (!mounted) return;
       setState(() => _downloadingFeeId = null);
-      AppSnackBar.showError(context, 'Failed to download receipt PDF');
+      AppSnackBar.showError(
+          context, 'Receipt is unavailable right now. Please try again.');
     }
-  }
-
-  void _showDownloadedReceiptSheet(FeeItemRecord fee, String filePath) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-        decoration: BoxDecoration(
-          color: isDark ? const Color(0xFF0A0A0A) : Colors.white,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-          border: isDark
-              ? Border(
-                  top: BorderSide(color: Colors.white.withValues(alpha: 0.1)))
-              : null,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: isDark ? Colors.white24 : const Color(0xFFCBD5E1),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Icon(
-                    Icons.receipt_long_rounded,
-                    color: Color(0xFF10B981),
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Official Fee Receipt',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
-                          color: AppTheme.text(ctx),
-                        ),
-                      ),
-                      Text(
-                        'Receipt #${fee.receiptNo ?? 'REC'} • Downloaded PDF',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF10B981),
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: AppTheme.surface(ctx),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: AppTheme.border(ctx)),
-              ),
-              child: Column(
-                children: [
-                  _receiptPreviewLine(ctx, 'Student', widget.child.name),
-                  const SizedBox(height: 6),
-                  _receiptPreviewLine(ctx, 'Fee Head', fee.title),
-                  const SizedBox(height: 6),
-                  _receiptPreviewLine(ctx, 'Amount Paid', fee.amountLabel),
-                  if (fee.paidDate != null) ...[
-                    const SizedBox(height: 6),
-                    _receiptPreviewLine(ctx, 'Paid Date', fee.paidDate!),
-                  ],
-                  if (fee.transactionId != null) ...[
-                    const SizedBox(height: 6),
-                    _receiptPreviewLine(ctx, 'Txn Ref', fee.transactionId!),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              height: 46,
-              child: ElevatedButton.icon(
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  FeePaymentService.openOrShareReceiptFile(
-                    filePath: filePath,
-                    childName: widget.child.name,
-                    rollNumber: widget.child.rollNumber,
-                    className: '${widget.child.program} (${widget.child.semester})',
-                    fee: fee,
-                    parentName: widget.parentName,
-                  );
-                },
-                icon: const Icon(Icons.picture_as_pdf_rounded, size: 18),
-                label: const Text(
-                  'Open / Save Receipt PDF',
-                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.bold),
-                ),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF2DD4BF),
-                  foregroundColor: Colors.black,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _receiptPreviewLine(BuildContext ctx, String k, String v) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      children: [
-        Text(
-          k,
-          style: TextStyle(fontSize: 12, color: AppTheme.textSecondary(ctx)),
-        ),
-        const SizedBox(width: 12),
-        Flexible(
-          child: Text(
-            v,
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: AppTheme.text(ctx),
-            ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-      ],
-    );
   }
 
   String _formatInr(int amount) {
@@ -965,8 +637,7 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color:
-                            const Color(0xFF2DD4BF).withValues(alpha: 0.15),
+                        color: const Color(0xFF2DD4BF).withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(10),
                       ),
                       child: const Icon(
@@ -991,7 +662,7 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                             overflow: TextOverflow.ellipsis,
                           ),
                           Text(
-                            'Session 2026 - 2027 • Tap receipt for PDF',
+                            'Session 2026 - 2027',
                             style: TextStyle(
                               fontSize: 11,
                               color: AppTheme.textSecondary(context),
@@ -1010,20 +681,26 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                 padding:
                     const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
                 decoration: BoxDecoration(
-                  color: (hasDue
-                          ? const Color(0xFFEF4444)
-                          : const Color(0xFF10B981))
+                  color: (_fees.isEmpty
+                          ? const Color(0xFF64748B)
+                          : (hasDue
+                              ? const Color(0xFFEF4444)
+                              : const Color(0xFF10B981)))
                       .withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
-                  hasDue ? 'Term-2 Due' : 'All Paid',
+                  _fees.isEmpty
+                      ? 'No Data'
+                      : (hasDue ? 'Term-2 Due' : 'All Paid'),
                   style: TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.bold,
-                    color: hasDue
-                        ? const Color(0xFFEF4444)
-                        : const Color(0xFF10B981),
+                    color: _fees.isEmpty
+                        ? const Color(0xFF64748B)
+                        : (hasDue
+                            ? const Color(0xFFEF4444)
+                            : const Color(0xFF10B981)),
                   ),
                 ),
               ),
@@ -1034,68 +711,13 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
             if (i > 0) const Divider(height: 16),
             _buildFeeRow(_fees[i], context),
           ],
-          if (_latestDownloadedFee != null &&
-              _latestDownloadedFee!.localReceiptPath != null) ...[
-            const SizedBox(height: 12),
-            Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: () => FeePaymentService.openOrShareReceiptFile(
-                  filePath: _latestDownloadedFee!.localReceiptPath!,
-                  childName: widget.child.name,
-                  rollNumber: widget.child.rollNumber,
-                  className: '${widget.child.program} (${widget.child.semester})',
-                  fee: _latestDownloadedFee!,
-                  parentName: widget.parentName,
-                ),
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF10B981).withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: const Color(0xFF10B981).withValues(alpha: 0.35),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.download_done_rounded,
-                        size: 18,
-                        color: Color(0xFF10B981),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Downloaded Receipt #${_latestDownloadedFee!.receiptNo ?? 'PDF'} • Tap to open PDF',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF10B981),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                      const Icon(
-                        Icons.open_in_new_rounded,
-                        size: 15,
-                        color: Color(0xFF10B981),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
           const SizedBox(height: 16),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(
-              color: (hasDue ? const Color(0xFFF59E0B) : const Color(0xFF10B981))
-                  .withValues(alpha: isDark ? 0.12 : 0.08),
+              color:
+                  (hasDue ? const Color(0xFFF59E0B) : const Color(0xFF10B981))
+                      .withValues(alpha: isDark ? 0.12 : 0.08),
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
                 color:
@@ -1111,27 +733,37 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        hasDue ? 'Outstanding Amount' : 'Fee Status',
+                        _fees.isEmpty
+                            ? 'Fee Status'
+                            : (hasDue ? 'Outstanding Amount' : 'Fee Status'),
                         style: TextStyle(
                           fontSize: 11,
-                          color: hasDue
-                              ? (isDark
-                                  ? const Color(0xFFF59E0B)
-                                  : const Color(0xFFD97706))
-                              : const Color(0xFF10B981),
+                          color: _fees.isEmpty
+                              ? AppTheme.textSecondary(context)
+                              : (hasDue
+                                  ? (isDark
+                                      ? const Color(0xFFF59E0B)
+                                      : const Color(0xFFD97706))
+                                  : const Color(0xFF10B981)),
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                       Text(
-                        hasDue ? _formatInr(totalDue) : 'All Dues Cleared',
+                        _fees.isEmpty
+                            ? 'No fee data available'
+                            : (hasDue
+                                ? _formatInr(totalDue)
+                                : 'All Dues Cleared'),
                         style: TextStyle(
                           fontSize: hasDue ? 18 : 15,
                           fontWeight: FontWeight.w900,
-                          color: hasDue
-                              ? (isDark
-                                  ? const Color(0xFFF59E0B)
-                                  : const Color(0xFFD97706))
-                              : const Color(0xFF10B981),
+                          color: _fees.isEmpty
+                              ? AppTheme.textSecondary(context)
+                              : (hasDue
+                                  ? (isDark
+                                      ? const Color(0xFFF59E0B)
+                                      : const Color(0xFFD97706))
+                                  : const Color(0xFF10B981)),
                         ),
                       ),
                     ],
@@ -1158,29 +790,6 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
                       ),
                     ),
                   ),
-                ] else if (_fees.any((f) => f.isPaid)) ...[
-                  const SizedBox(width: 8),
-                  ElevatedButton.icon(
-                    onPressed: () => _downloadAndDisplayReceipt(
-                      _fees.lastWhere((f) => f.isPaid),
-                    ),
-                    icon: const Icon(Icons.download_rounded, size: 16),
-                    label: const Text(
-                      'Latest Receipt',
-                      style:
-                          TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF10B981),
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                  ),
                 ],
               ],
             ),
@@ -1192,113 +801,319 @@ class _SchoolFeesCardState extends State<_SchoolFeesCard>
 
   Widget _buildFeeRow(FeeItemRecord item, BuildContext context) {
     final bool isDownloading = _downloadingFeeId == item.id;
-    final rowContent = Padding(
+
+    return Padding(
       padding: const EdgeInsets.symmetric(vertical: 2),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+            child: Row(
               children: [
-                Text(
-                  item.title,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: AppTheme.text(context),
+                Flexible(
+                  child: Text(
+                    item.title,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: AppTheme.text(context),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
-                if (item.isPaid && item.receiptNo != null) ...[
-                  const SizedBox(height: 3),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (isDownloading)
-                        const SizedBox(
-                          width: 11,
-                          height: 11,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 1.6,
-                            color: Color(0xFF2DD4BF),
+                if (item.isPaid) ...[
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    width: 32,
+                    height: 32,
+                    child: isDownloading
+                        ? const Center(
+                            child: SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.8,
+                                color: Color(0xFF2DD4BF),
+                              ),
+                            ),
+                          )
+                        : IconButton(
+                            onPressed: () => _downloadAndDisplayReceipt(item),
+                            icon: const Icon(Icons.download_rounded, size: 18),
+                            color: AppTheme.textSecondary(context),
+                            splashRadius: 18,
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(
+                              minWidth: 32,
+                              minHeight: 32,
+                            ),
+                            tooltip: 'Download receipt',
+                            visualDensity: VisualDensity.compact,
                           ),
-                        )
-                      else
-                        const Icon(
-                          Icons.download_for_offline_rounded,
-                          size: 13,
-                          color: Color(0xFF2DD4BF),
-                        ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          isDownloading
-                              ? 'Downloading receipt...'
-                              : 'Receipt: #${item.receiptNo} • Download PDF',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: Color(0xFF2DD4BF),
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
                   ),
                 ],
               ],
             ),
           ),
           const SizedBox(width: 8),
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                item.amountLabel,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                  color: AppTheme.text(context),
-                ),
+          Text(
+            item.amountLabel,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.bold,
+              color: AppTheme.text(context),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+            decoration: BoxDecoration(
+              color: item.isPaid
+                  ? const Color(0xFF10B981).withValues(alpha: 0.15)
+                  : const Color(0xFFEF4444).withValues(alpha: 0.15),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              item.status,
+              style: TextStyle(
+                fontSize: 10,
+                fontWeight: FontWeight.w800,
+                color: item.isPaid
+                    ? const Color(0xFF10B981)
+                    : const Color(0xFFEF4444),
               ),
-              const SizedBox(width: 8),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
-                decoration: BoxDecoration(
-                  color: item.isPaid
-                      ? const Color(0xFF10B981).withValues(alpha: 0.15)
-                      : const Color(0xFFEF4444).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  item.status,
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                    color: item.isPaid
-                        ? const Color(0xFF10B981)
-                        : const Color(0xFFEF4444),
-                  ),
-                ),
-              ),
-            ],
+            ),
           ),
         ],
       ),
     );
+  }
+}
 
-    if (!item.isPaid) return rowContent;
+class _AttendanceOverviewCard extends StatefulWidget {
+  final ParentController controller;
+  final int totalAttended;
+  final int totalClasses;
+  final double percentage;
+  final bool isDark;
+  final bool isEligible;
+  final String marginText;
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: isDownloading ? null : () => _downloadAndDisplayReceipt(item),
-        borderRadius: BorderRadius.circular(10),
-        child: rowContent,
+  const _AttendanceOverviewCard({
+    required this.controller,
+    required this.totalAttended,
+    required this.totalClasses,
+    required this.percentage,
+    required this.isDark,
+    required this.isEligible,
+    required this.marginText,
+  });
+
+  @override
+  State<_AttendanceOverviewCard> createState() =>
+      _AttendanceOverviewCardState();
+}
+
+class _AttendanceOverviewCardState extends State<_AttendanceOverviewCard> {
+  bool _navOpening = false;
+
+  Future<void> _openSubjectWise() async {
+    if (_navOpening) return;
+    _navOpening = true;
+    HapticFeedback.lightImpact();
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ChangeNotifierProvider<ParentController>.value(
+            value: widget.controller,
+            child: const ParentDetailedAttendanceScreen(),
+          ),
+        ),
+      );
+    } finally {
+      _navOpening = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = widget.isDark;
+    final isEligible = widget.isEligible;
+    final percentage = widget.percentage;
+    final totalAttended = widget.totalAttended;
+    final totalClasses = widget.totalClasses;
+    final marginText = widget.marginText;
+
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppTheme.card(context),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: const Color(0xFF2DD4BF).withValues(alpha: isDark ? 0.4 : 0.25),
+          width: 1.2,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.05),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(22),
+        child: InkWell(
+          onTap: _openSubjectWise,
+          borderRadius: BorderRadius.circular(22),
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF2DD4BF).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.pie_chart_rounded,
+                        color: Color(0xFF2DD4BF),
+                        size: 20,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Class Attendance',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: AppTheme.text(context),
+                            ),
+                          ),
+                          Text(
+                            'Minimum Required: 75%',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: AppTheme.textSecondary(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 4.5),
+                      decoration: BoxDecoration(
+                        color: isEligible
+                            ? const Color(0xFF10B981).withValues(alpha: 0.15)
+                            : const Color(0xFFEF4444).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: isEligible
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFFEF4444),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 5),
+                          Text(
+                            isEligible ? 'Eligible' : 'Low Attendance',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.bold,
+                              color: isEligible
+                                  ? const Color(0xFF10B981)
+                                  : const Color(0xFFEF4444),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      Icons.chevron_right_rounded,
+                      color: AppTheme.textSecondary(context),
+                      size: 24,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Container(
+                      width: 68,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: isEligible
+                            ? const Color(0xFF2DD4BF).withValues(alpha: 0.12)
+                            : const Color(0xFFEF4444).withValues(alpha: 0.12),
+                        border: Border.all(
+                          color: const Color(0xFF2DD4BF),
+                          width: 2.5,
+                        ),
+                      ),
+                      child: Center(
+                        child: Text(
+                          '${percentage.toStringAsFixed(0)}%',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w900,
+                            color: isEligible
+                                ? const Color(0xFF2DD4BF)
+                                : const Color(0xFFEF4444),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '$totalAttended / $totalClasses classes attended',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.text(context),
+                            ),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            marginText,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              height: 1.3,
+                              color: AppTheme.textSecondary(context),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -1,0 +1,29 @@
+﻿{
+    "created_at":  "2026-12-16T13:01:21.8777809+05:30",
+    "device_model":  "23049PCD8I",
+    "package":  "com.intelliattend.parent",
+    "scenarios":  {
+                      "B":  {
+                                "scenario":  "B",
+                                "minutes":  30,
+                                "package":  "com.intelliattend.parent",
+                                "device_model":  "23049PCD8I",
+                                "captured_at":  "2026-12-16T13:01:21.6594630+05:30",
+                                "battery_before_pct":  63,
+                                "battery_after_pct":  58,
+                                "battery_drop_pct":  5,
+                                "pss_mb_min":  254.13,
+                                "pss_mb_avg":  261.19,
+                                "pss_mb_max":  266.34,
+                                "pss_growth_mb_per_h":  -10.86,
+                                "gfx_total_frames":  0,
+                                "gfx_janky_frames":  0,
+                                "gfx_janky_pct":  null,
+                                "frame_p50_ms":  4950,
+                                "frame_p90_ms":  4950,
+                                "frame_p95_ms":  4950,
+                                "frame_p99_ms":  4950,
+                                "notes":  "Battery mAh share / wakelock / radio / network bytes: see batterystats.txt (parse \u0027Statistics since\u0027, wakelock, mobile radio, Network sections)."
+                            }
+                  }
+}

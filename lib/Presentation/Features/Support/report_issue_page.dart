@@ -53,14 +53,14 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
   Future<void> _pickAttachment() async {
     HapticFeedback.lightImpact();
     try {
-      final result = await FilePicker.platform.pickFiles(
+      final result = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: ['png', 'jpg', 'jpeg', 'pdf', 'txt'],
       );
 
-      if (result != null && result.files.isNotEmpty) {
-        final file = result.files.first;
-        if (file.size > 10 * 1024 * 1024) {
+      if (result.isNotEmpty) {
+        final file = result.first;
+        if ((file.lengthSync() ?? 0) > 10 * 1024 * 1024) {
           if (mounted) {
             AppSnackBar.showError(
               context,
@@ -609,7 +609,7 @@ class _ReportIssuePageState extends State<ReportIssuePage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    _formatFileSize(_pickedFile!.size),
+                    _formatFileSize(_pickedFile!.lengthSync() ?? 0),
                     style: TextStyle(
                       color: AppTheme.textSecondary(context),
                       fontSize: 12,

@@ -114,6 +114,7 @@ class _ParentSubjectDetailScreenState extends State<ParentSubjectDetailScreen> {
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
+          tooltip: 'Back',
           icon: Icon(Icons.arrow_back_ios_new_rounded, color: AppTheme.text(context), size: 20),
           onPressed: () {
             HapticFeedback.lightImpact();

@@ -9,7 +9,11 @@ import 'package:flutter/foundation.dart';
 import 'package:intelli_attend_faculty/Core/Models/websocket_event.dart';
 import 'package:intelli_attend_faculty/Core/Network/api_client.dart';
 import 'package:intelli_attend_faculty/Core/Network/certificate_pinning.dart';
+import 'package:intelli_attend_faculty/Core/Services/force_logout_service.dart';
+import 'package:intelli_attend_faculty/Core/Services/hardware_service.dart';
 import 'package:intelli_attend_faculty/Data/Services/messaging_identity.dart';
+import 'package:intelli_attend_faculty/Services/faculty_service.dart';
+import 'package:intelli_attend_faculty/Services/parent_secure_storage.dart';
 
 class WebSocketService {
   static final WebSocketService _instance = WebSocketService._internal();
@@ -78,6 +82,10 @@ class WebSocketService {
 
     _doConnect().then((_) {}).catchError((e) {
       debugPrint('[WS] Connection failed: $e');
+      if (_isClosed || _isSessionRevokedError(e)) {
+        disconnect();
+        return;
+      }
       _refreshTokenOnReconnect = true;
       _handleDisconnect();
     });
@@ -91,6 +99,7 @@ class WebSocketService {
     // ID token before requesting a new WebSocket ticket. Never log out on
     // socket close or transient token/network failures.
     String? firebaseToken;
+    bool isFirebaseToken = false;
     final user = FirebaseAuth.instance.currentUser;
     if (user != null) {
       try {
@@ -100,10 +109,29 @@ class WebSocketService {
           firebaseToken = await user.getIdToken();
         } catch (_) {}
       }
+      if (firebaseToken != null && firebaseToken.isNotEmpty) {
+        isFirebaseToken = true;
+      }
+    }
+    if (firebaseToken == null || firebaseToken.isEmpty) {
+      try {
+        firebaseToken = await ParentSecureStorage.getSessionToken();
+      } catch (_) {}
     }
 
-    final wsUrl = await _buildAuthenticatedWsUrl(firebaseToken: firebaseToken);
-    final headers = _buildAuthHeaders(firebaseToken);
+    final authSessionId = await ParentSecureStorage.getAuthSessionId();
+    final deviceId = await _resolveDeviceId();
+    final wsUrl = await _buildAuthenticatedWsUrl(
+      firebaseToken: firebaseToken,
+      authSessionId: authSessionId,
+      deviceId: deviceId,
+    );
+    final headers = _buildAuthHeaders(
+      firebaseToken,
+      isFirebaseToken: isFirebaseToken,
+      authSessionId: authSessionId,
+      deviceId: deviceId,
+    );
 
     if (kDebugMode) {
       final uri = Uri.tryParse(wsUrl);
@@ -133,8 +161,13 @@ class WebSocketService {
         _handleDisconnect();
       },
       onDone: () {
+        final closeCode = ws.closeCode;
         if (kDebugMode) {
-          debugPrint('[WS] Connection closed (code: ${ws.closeCode})');
+          debugPrint('[WS] Connection closed (code: $closeCode)');
+        }
+        if (closeCode == 4001) {
+          _handleSessionRevoked();
+          return;
         }
         _refreshTokenOnReconnect = true;
         _handleDisconnect();
@@ -143,29 +176,108 @@ class WebSocketService {
     );
   }
 
-  Map<String, dynamic> _buildAuthHeaders(String? firebaseToken) {
+  Future<String?> _resolveDeviceId() async {
+    try {
+      final snapshot = await HardwareService.getDeviceSnapshot();
+      if (snapshot.deviceId.isNotEmpty &&
+          snapshot.deviceId != 'error' &&
+          snapshot.deviceId != 'unknown') {
+        return snapshot.deviceId;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  bool _isSessionRevokedError(Object error) {
+    if (error is! DioException) return false;
+    if (error.response?.statusCode != 401) return false;
+    final data = error.response?.data;
+    if (data is Map) {
+      final directCode = (data['error_code'] ?? data['code'] ?? '')
+          .toString()
+          .trim()
+          .toUpperCase();
+      if (directCode == 'SESSION_REVOKED') return true;
+      final detail = data['detail'];
+      if (detail is Map) {
+        final detailCode = (detail['error_code'] ?? detail['code'] ?? '')
+            .toString()
+            .trim()
+            .toUpperCase();
+        return detailCode == 'SESSION_REVOKED';
+      }
+    }
+    return false;
+  }
+
+  Map<String, dynamic> _buildAuthHeaders(
+    String? firebaseToken, {
+    bool isFirebaseToken = true,
+    String? authSessionId,
+    String? deviceId,
+  }) {
     final headers = <String, dynamic>{};
     if (firebaseToken != null && firebaseToken.isNotEmpty) {
       headers['Authorization'] = 'Bearer $firebaseToken';
-      headers['X-Token-Type'] = 'firebase';
+      if (isFirebaseToken) {
+        headers['X-Token-Type'] = 'firebase';
+      }
+    }
+    if (authSessionId != null && authSessionId.isNotEmpty) {
+      headers['X-Session-ID'] = authSessionId;
+    }
+    if (deviceId != null && deviceId.isNotEmpty) {
+      headers['X-Device-ID'] = deviceId;
     }
     return headers;
   }
 
   /// Obtains a fresh short-lived single-use WS ticket from
-  /// `POST /api/v1/parent/websocket/ticket` and builds `/ws?ticket=...`.
+  /// `/api/v1/parent/websocket/ticket` or `/api/v1/faculty/websocket/ticket`
+  /// passing `auth_session_id` and `device_id`, and builds `/ws?ticket=...`.
   ///
   /// Single-use tickets are never cached or reused across reconnects.
-  Future<String> _buildAuthenticatedWsUrl({String? firebaseToken}) async {
+  Future<String> _buildAuthenticatedWsUrl({
+    String? firebaseToken,
+    String? authSessionId,
+    String? deviceId,
+  }) async {
     final apiBaseUrl = ApiClient().baseUrl;
     final reqOptions = (firebaseToken != null && firebaseToken.isNotEmpty)
         ? Options(headers: {'Authorization': 'Bearer $firebaseToken'})
         : null;
+    final hasClassSession = _sessionId != null && _sessionId!.isNotEmpty;
+    final isParentVerified = await ParentSecureStorage.isIdentityVerified();
+    final isFacultyTicket = hasClassSession ||
+        (!isParentVerified && FacultyService.isRegistered.value);
+    final ticketEndpoint = isFacultyTicket
+        ? '/api/v1/faculty/websocket/ticket'
+        : '/api/v1/parent/websocket/ticket';
+    final ticketPayload = <String, dynamic>{
+      if (authSessionId != null && authSessionId.isNotEmpty)
+        'auth_session_id': authSessionId,
+      if (deviceId != null && deviceId.isNotEmpty) 'device_id': deviceId,
+    };
 
-    final res = await ApiClient().dio.post(
-          '/api/v1/parent/websocket/ticket',
-          options: reqOptions,
-        );
+    Response<dynamic> res;
+    try {
+      res = await ApiClient().dio.post(
+            ticketEndpoint,
+            data: ticketPayload,
+            options: reqOptions,
+          );
+    } on DioException catch (e) {
+      final code = e.response?.statusCode;
+      if (!isFacultyTicket && (code == 404 || code == 405)) {
+        res = await ApiClient().dio.post(
+              '/api/v1/websocket/ticket',
+              data: ticketPayload,
+              options: reqOptions,
+            );
+      } else {
+        rethrow;
+      }
+    }
     if (res.statusCode == null ||
         res.statusCode! < 200 ||
         res.statusCode! >= 300 ||
@@ -178,7 +290,13 @@ class WebSocketService {
     final rawUrl = data['url']?.toString().trim() ?? '';
     final wsPath = data['ws_path']?.toString().trim() ?? '/ws';
     final ticket = data['ticket']?.toString().trim() ?? '';
-    final targetPathOrUrl = rawUrl.isNotEmpty ? rawUrl : wsPath;
+    final baseUri = Uri.tryParse(apiBaseUrl);
+    final rawUri = rawUrl.isNotEmpty ? Uri.tryParse(rawUrl) : null;
+    final useRawUrl = rawUri != null &&
+        (!rawUri.hasScheme ||
+            baseUri == null ||
+            rawUri.host.toLowerCase() == baseUri.host.toLowerCase());
+    final targetPathOrUrl = useRawUrl ? rawUrl : wsPath;
     if (ticket.isEmpty && !targetPathOrUrl.contains('ticket=')) {
       throw StateError('WebSocket ticket was not issued');
     }
@@ -214,9 +332,26 @@ class WebSocketService {
 
       final event = WebSocketEvent.fromJson(data);
       _eventController.add(event);
+
+      final reasonCode =
+          data['reason']?.toString().trim().toUpperCase() ?? '';
+      if (event.type == WsEventType.sessionRevoked ||
+          reasonCode == 'SESSION_REVOKED') {
+        _handleSessionRevoked();
+      }
     } catch (e) {
       debugPrint('[WS] Parse error: $e');
     }
+  }
+
+  void _handleSessionRevoked() {
+    disconnect();
+    unawaited(
+      ForceLogoutService().execute(
+        reason: ForceLogoutReason.sessionRevoked,
+        message: 'This device was signed out from another device',
+      ),
+    );
   }
 
   void _handleDisconnect() {
@@ -376,7 +511,10 @@ class WebSocketService {
     _ws = null;
     _sessionId = null;
     _facultyEmail = null;
-    _setState(WsConnectionState.disconnected);
+    _currentState = WsConnectionState.disconnected;
+    if (!_connectionStateController.isClosed) {
+      _connectionStateController.add(WsConnectionState.disconnected);
+    }
     _reconnectDelaySec = 1;
     _refreshTokenOnReconnect = false;
   }

@@ -15,6 +15,7 @@ import 'chat_realtime_service.dart';
 import 'faculty_hydration_service.dart';
 import 'notification_service.dart';
 import 'parent_secure_storage.dart';
+import 'parent_transit_notification_guard.dart';
 
 const Set<String> _parentFcmTypes = {
   'gate_scan_alert',
@@ -48,6 +49,11 @@ Future<void> _showParentBackgroundAlert(
       .toLowerCase();
   if (type == 'bus_transit_update') {
     SyncFcmHandler.notifyTransitPayloadOnly(studentId, data);
+    // Never announce "Bus Live Tracking Active" / RFID tap unless the server
+    // payload confirms the child is on the bus after a real RFID scan.
+    if (!ParentTransitNotificationGuard.isConfirmedOnBus(data)) {
+      return;
+    }
     final stageKey = (data['stage'] ??
             data['status'] ??
             data['direction'] ??

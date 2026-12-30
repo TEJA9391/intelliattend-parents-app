@@ -10,6 +10,7 @@ import 'package:intelli_attend_faculty/Services/fee_payment_service.dart';
 import 'package:intelli_attend_faculty/Services/gate_pass_token_service.dart';
 import 'package:intelli_attend_faculty/Services/leave_pin_guard.dart';
 import 'package:intelli_attend_faculty/Services/parent_logout_credentials.dart';
+import 'package:intelli_attend_faculty/Services/parent_transit_notification_guard.dart';
 import 'package:intelli_attend_faculty/Services/parent_authorization_guard.dart';
 
 void main() {
@@ -424,6 +425,59 @@ void main() {
     test('empty dotenv leaves production pinning unconfigured (fail-closed)', () {
       expect(CertificatePinning.isConfigured, isFalse);
       expect(CertificatePinning.pinnedHost, isNull);
+    });
+  });
+
+  group('Bus Live-Tracking Notification Guard', () {
+    test('allows only confirmed on-bus RFID states', () {
+      expect(
+        ParentTransitNotificationGuard.isConfirmedOnBus({
+          'is_on_bus': true,
+          'stage': 'boarded',
+        }),
+        isTrue,
+      );
+      expect(
+        ParentTransitNotificationGuard.isConfirmedOnBus({
+          'is_on_bus': 'true',
+          'stage': 'in_transit',
+        }),
+        isTrue,
+      );
+      expect(
+        ParentTransitNotificationGuard.isConfirmedOnBus({'stage': 'boarded'}),
+        isTrue,
+      );
+    });
+
+    test('suppresses live tracking without RFID tap or on arrival', () {
+      expect(
+        ParentTransitNotificationGuard.isConfirmedOnBus({
+          'type': 'bus_transit_update',
+        }),
+        isFalse,
+      );
+      expect(
+        ParentTransitNotificationGuard.isConfirmedOnBus({
+          'is_on_bus': false,
+          'stage': 'in_transit',
+        }),
+        isFalse,
+      );
+      expect(
+        ParentTransitNotificationGuard.isConfirmedOnBus({
+          'is_on_bus': true,
+          'stage': 'reached_school',
+        }),
+        isFalse,
+      );
+      expect(
+        ParentTransitNotificationGuard.isConfirmedOnBus({
+          'is_on_bus': 'false',
+          'stage': 'boarded',
+        }),
+        isFalse,
+      );
     });
   });
 

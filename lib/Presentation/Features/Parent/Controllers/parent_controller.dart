@@ -1270,7 +1270,6 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
 
   double _lastEtaProgress = 0.0;
   String? _lastEtaTripId;
-  Timer? _transitSimulationTimer;
   Timer? _liveTransitPollTimer;
   Duration? _activePollInterval;
   final Map<String, Timer> _reachedAutoExitTimers = {};
@@ -1440,8 +1439,6 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     bool shouldNotifyListeners = true,
   }) {
     if (_disposed) return;
-    _transitSimulationTimer?.cancel();
-    _transitSimulationTimer = null;
 
     var incomingTransit = incoming;
     final previous = _childTransits[childId];
@@ -1925,262 +1922,17 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  /// Server-authoritative RFID tap handlers.
+  ///
+  /// The Parent app never fabricates a bus trip, GPS position, ETA, route
+  /// name, or RFID notification locally. Live maps appear only when the
+  /// backend reports a real on-bus RFID trip record with valid GPS.
   void tapRfidBoardBus(String childId) {
-    final existing = _childTransits[childId];
-    if (existing == null) return;
-
-    // Automatic Morning vs Evening Transit:
-    // 1. If child was last deboarded at School -> next trip is return to Home!
-    // 2. If child was last deboarded at Home -> next trip is morning to School!
-    // 3. Otherwise determined by time of day: before 12:00 PM is to School, 12:00 PM onwards is to Home.
-    final TransitDestinationType destType;
-    if (existing.deboardedAt != null) {
-      destType = existing.destinationType == TransitDestinationType.school
-          ? TransitDestinationType.home
-          : TransitDestinationType.school;
-    } else {
-      destType = DateTime.now().hour < 12
-          ? TransitDestinationType.school
-          : TransitDestinationType.home;
-    }
-
-    final destTitle = destType == TransitDestinationType.school
-        ? 'School Campus Gate'
-        : 'Home';
-
-    final routeTitle = destType == TransitDestinationType.school
-        ? 'Route 14B • Morning School Express'
-        : 'Route 14B • Evening Home Express';
-
-    _childTransits[childId] = existing.copyWith(
-      isOnBus: true,
-      boardedAt: DateTime.now(),
-      stage: TransitStage.boarded,
-      destinationType: destType,
-      destinationCampus: destTitle,
-      routeName: routeTitle,
-    );
-
-    _startTransitTimer();
-    _updateBusTripProgressNotification(childId, _childTransits[childId]!);
-    notifyListeners();
-
-    // Trigger instant system push alert to parent
-    final child = _children.firstWhere((c) => c.id == childId,
-        orElse: () => _children.first);
-    unawaited(
-      NotificationService()
-          .showNotification(
-            id: childId.hashCode,
-            title: '🚌 Bus Boarded Alert',
-            body:
-                '${child.name} has tapped their RFID card and boarded ${existing.busNumber}. Live tracking is active.',
-          )
-          .catchError((_) {}),
-    );
-    addNotification(
-      ParentNotificationMessage(
-        id: 'rfid_board_${DateTime.now().millisecondsSinceEpoch}',
-        title: 'Bus Boarded: RFID Scan Confirmed',
-        message:
-            '${child.name} tapped their student RFID card and boarded ${existing.busNumber}. Real-time bus GPS tracking is currently active.',
-        senderName: 'Campus Transport Authority',
-        senderRole: 'RFID Gate & Fleet Logistics',
-        senderDepartment: 'Security & Fleet Operations',
-        senderType: NotificationSenderType.authority,
-        childId: childId,
-        childName: child.name,
-        timestamp: DateTime.now(),
-        priority: NotificationPriority.info,
-        isRead: false,
-      ),
-    );
+    unawaited(fetchChildTransit(childId, notifyAlert: false));
   }
 
-  /// Called when student taps RFID on the physical reader device on the bus to exit / deboard
   void tapRfidDeboardBus(String childId) {
-    final existing = _childTransits[childId];
-    if (existing == null) return;
-    EtaNotificationBridge.instance.stop();
-
-    final reachedStage =
-        existing.destinationType == TransitDestinationType.school
-            ? TransitStage.reachedSchool
-            : TransitStage.reachedHome;
-
-    _childTransits[childId] = existing.copyWith(
-      isOnBus: false, // Stops map tracking and restores Enrolled Student Card
-      stage: reachedStage,
-      deboardedAt: DateTime.now(),
-      currentSpeed: 0.0,
-      progressFraction: 0.0,
-    );
-
-    final anyOnBus = _childTransits.values.any((t) => t.isOnBus);
-    if (!anyOnBus) {
-      _transitSimulationTimer?.cancel();
-      _transitSimulationTimer = null;
-    }
-
-    notifyListeners();
-
-    // Trigger arrival / deboard alert to parent
-    final child = _children.firstWhere((c) => c.id == childId,
-        orElse: () => _children.first);
-    final placeName = existing.destinationType == TransitDestinationType.school
-        ? 'Campus'
-        : 'Home';
-    unawaited(
-      NotificationService()
-          .showNotification(
-            id: childId.hashCode + 1,
-            title: '🏡 Safely Arrived at $placeName',
-            body:
-                '${child.name} has safely reached $placeName (${existing.destinationCampus}). Live location tracking exited.',
-          )
-          .catchError((_) {}),
-    );
-    addNotification(
-      ParentNotificationMessage(
-        id: 'rfid_deboard_${DateTime.now().millisecondsSinceEpoch}',
-        title: 'Safe Arrival: Deboarded at $placeName',
-        message:
-            '${child.name} tapped RFID and safely deboarded ${existing.busNumber} at $placeName. Transit logged successfully.',
-        senderName: 'Campus Transport Authority',
-        senderRole: 'RFID Gate & Fleet Logistics',
-        senderDepartment: 'Security & Fleet Operations',
-        senderType: NotificationSenderType.authority,
-        childId: childId,
-        childName: child.name,
-        timestamp: DateTime.now(),
-        priority: NotificationPriority.info,
-        isRead: false,
-      ),
-    );
-  }
-
-  void toggleBusTransit(String childId) {
-    final existing = _childTransits[childId];
-    if (existing == null) return;
-    if (existing.isOnBus) {
-      tapRfidDeboardBus(childId);
-    } else {
-      tapRfidBoardBus(childId);
-    }
-  }
-
-  List<StudentTransitStop> _updateStopsProgress(
-      List<StudentTransitStop> stops, double progress) {
-    return stops.map((stop) {
-      final isCompleted = progress >= stop.progressFraction;
-      final isNext = !isCompleted && (progress < stop.progressFraction);
-      return stop.copyWith(
-        isCompleted: isCompleted,
-        isNext: isNext,
-      );
-    }).toList();
-  }
-
-  void _startTransitTimer() {
-    _transitSimulationTimer?.cancel();
-    _transitSimulationTimer =
-        Timer.periodic(const Duration(milliseconds: 1500), (timer) {
-      bool anyUpdated = false;
-
-      for (final childId in _childTransits.keys) {
-        final current = _childTransits[childId];
-        // NEVER simulate movement/ETA for real server-stream trips.
-        // Server/WS is the only source of truth for live bus GPS/ETA.
-        if (current != null && current.isOnBus && !current.isServerStream) {
-          // If already reached destination, automatically exit live tracking
-          if (current.isReached) {
-            final targetChildId = childId;
-            Timer(const Duration(seconds: 5), () {
-              final active = _childTransits[targetChildId];
-              if (active != null && active.isOnBus) {
-                tapRfidDeboardBus(targetChildId);
-              }
-            });
-            continue;
-          }
-
-          double newProgress = current.progressFraction + 0.024;
-          if (newProgress >= 1.0) {
-            newProgress = 1.0;
-          }
-
-          // Interpolate GPS coordinates along the route
-          final startLat = 12.9141;
-          final startLng = 77.6411;
-          final destLat = current.destLat;
-          final destLng = current.destLng;
-          final curLat = startLat + (destLat - startLat) * newProgress;
-          final curLng = startLng + (destLng - startLng) * newProgress;
-
-          if (newProgress >= 0.98) {
-            // REACHED DESTINATION! Bus arrives at campus or home
-            final reachedStage =
-                current.destinationType == TransitDestinationType.school
-                    ? TransitStage.reachedSchool
-                    : TransitStage.reachedHome;
-
-            _childTransits[childId] = current.copyWith(
-              progressFraction: 1.0,
-              estimatedMinutes: 0,
-              remainingKm: 0.0,
-              currentSpeed: 0.0,
-              stage: reachedStage,
-              reachedAt: DateTime.now(),
-              currentLat: destLat,
-              currentLng: destLng,
-              stops: current.stops
-                  .map((s) => s.copyWith(isCompleted: true, isNext: false))
-                  .toList(),
-            );
-            anyUpdated = true;
-
-            // Automatically exit location tracking and return to dashboard after 5s
-            final targetChildId = childId;
-            Timer(const Duration(seconds: 5), () {
-              final active = _childTransits[targetChildId];
-              if (active != null && active.isOnBus) {
-                tapRfidDeboardBus(targetChildId);
-              }
-            });
-          } else {
-            final estMins = ((1.0 - newProgress) * 15).ceil().clamp(1, 20);
-            final remKm = double.parse(
-                ((1.0 - newProgress) * 5.2).clamp(0.1, 5.2).toStringAsFixed(1));
-            final randomFluct = 34.0 + (sin(newProgress * 20) * 8.0).abs();
-
-            TransitStage newStage;
-            if (newProgress < 0.18) {
-              newStage = TransitStage.boarded;
-            } else if (newProgress < 0.88) {
-              newStage = TransitStage.inTransit;
-            } else {
-              newStage = TransitStage.approachingCampus;
-            }
-
-            _childTransits[childId] = current.copyWith(
-              progressFraction: newProgress,
-              estimatedMinutes: estMins,
-              remainingKm: remKm,
-              currentSpeed: double.parse(randomFluct.toStringAsFixed(1)),
-              stage: newStage,
-              currentLat: curLat,
-              currentLng: curLng,
-              stops: _updateStopsProgress(current.stops, newProgress),
-            );
-            anyUpdated = true;
-          }
-        }
-      }
-
-      if (anyUpdated) {
-        notifyListeners();
-      }
-    });
+    unawaited(fetchChildTransit(childId, notifyAlert: false));
   }
 
   Future<void> _fetchChildAttendance(String childId) async {
@@ -2694,8 +2446,6 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
       // Pause polling while backgrounded to save battery.
       _liveTransitPollTimer?.cancel();
       _liveTransitPollTimer = null;
-      _transitSimulationTimer?.cancel();
-      _transitSimulationTimer = null;
     } else if (state == AppLifecycleState.resumed) {
       ScreenProtectionService.releaseBackground();
       // Resume polling only if a child is on a live trip.
@@ -2715,7 +2465,6 @@ class ParentController extends ChangeNotifier with WidgetsBindingObserver {
     activeEtaCard.dispose();
     _wsConnSubscription?.cancel();
     _fcmSubscription?.cancel();
-    _transitSimulationTimer?.cancel();
     _liveTransitPollTimer?.cancel();
     for (final t in _reachedAutoExitTimers.values) {
       t.cancel();

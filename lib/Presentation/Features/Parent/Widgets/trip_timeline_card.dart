@@ -22,32 +22,6 @@ class _TripTimelineCardState extends State<TripTimelineCard> {
     if (t.tripTimeline != null && t.tripTimeline!.isNotEmpty) {
       return t.tripTimeline!;
     }
-    if (kDemoTripData) {
-      // TEMP dummy timeline for UI review (remove with kDemoTripData).
-      final base = t.boardedAt;
-      final pickup = cleanPickupName(t.pickupLocation);
-      TripTimelineEvent at(int minutes, String label) => TripTimelineEvent(
-          label: label, at: base.add(Duration(minutes: minutes)));
-      return [
-        TripTimelineEvent(label: 'Boarded', at: base),
-        at(1, pickup.isNotEmpty ? 'Started from $pickup' : 'Started trip'),
-        at(6, 'Passed Nandyal'),
-        at(11, 'Halted at Market for 3 min'),
-        at(14, 'Resumed'),
-        at(18, 'Passed School Zone'),
-        at(23, 'Stopped at Junction for 2 min'),
-        at(28, 'Passed Old Town'),
-        at(33, 'Halted at Signal for 1 min'),
-        at(34, 'Resumed'),
-        at(39, 'Passed Railway Crossing'),
-        if (t.isReached && t.reachedAt != null)
-          TripTimelineEvent(
-              label: 'Arrived at ${t.destinationTitle}', at: t.reachedAt)
-        else
-          TripTimelineEvent(
-              label: t.isVehicleMoving ? 'On route' : 'Halted'),
-      ];
-    }
     final events = <TripTimelineEvent>[
       TripTimelineEvent(label: 'Boarded', at: t.boardedAt),
     ];

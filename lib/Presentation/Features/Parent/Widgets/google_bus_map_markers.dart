@@ -578,23 +578,10 @@ double? derivedElapsedSec(StudentBusTransit transit) {
   return s >= 0 ? s.toDouble() : null;
 }
 
-/// TEMP demo splits/timeline (keep false in production).
-const bool kDemoTripData = false;
-
 /// Splits: server splits win. Otherwise derived from the real GPS track.
 List<TripSplit> derivedTripSplits(StudentBusTransit transit) {
   if (transit.splits != null && transit.splits!.isNotEmpty) {
     return transit.splits!;
-  }
-  if (kDemoTripData) {
-    const times = [128, 121, 134, 118, 126, 119, 131, 122, 124, 117, 129, 123];
-    return [
-      for (var i = 0; i < times.length; i++)
-        TripSplit(
-            km: i + 1,
-            timeSec: times[i].toDouble(),
-            avgSpeedKph: 3600 / times[i]),
-    ];
   }
   final totalKm = _trackDistanceKm(transit);
   final elapsed = derivedElapsedSec(transit);

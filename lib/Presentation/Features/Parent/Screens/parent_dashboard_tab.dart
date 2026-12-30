@@ -207,15 +207,8 @@ class _ParentDashboardTabState extends State<ParentDashboardTab> {
                                 setState(() => _hideLiveMapCard = true);
                               },
                               onDeboardTap: () {
-                                final active = controller.activeChildTransit;
-                                if (active != null &&
-                                    active.isServerStream &&
-                                    !active.isReached) {
-                                  unawaited(
-                                      controller.fetchChildTransit(child.id));
-                                  return;
-                                }
-                                controller.tapRfidDeboardBus(child.id);
+                                // Only the server's RFID record can end a live trip.
+                                unawaited(controller.fetchChildTransit(child.id));
                               },
                             )
                           : const SizedBox.shrink(),

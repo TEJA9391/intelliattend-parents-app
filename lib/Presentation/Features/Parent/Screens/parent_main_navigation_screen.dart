@@ -77,13 +77,8 @@ class _ParentMainNavigationScreenState extends State<ParentMainNavigationScreen>
                 child: targetChild,
                 initialTransit: transit,
                 onDeboardTap: () {
-                  final active = _parentController.childTransit(cleanId) ??
-                      _parentController.activeChildTransit;
-                  if (active != null && active.isServerStream && !active.isReached) {
-                    unawaited(_parentController.fetchChildTransit(cleanId));
-                    return;
-                  }
-                  _parentController.tapRfidDeboardBus(cleanId);
+                  // Only the server's RFID record can end a live trip.
+                  unawaited(_parentController.fetchChildTransit(cleanId));
                 },
               ),
             );
